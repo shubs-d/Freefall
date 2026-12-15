@@ -2,6 +2,7 @@
 
 use crate::egress::EgressError;
 use freefall_types::ProviderEvent;
+use freefall_types::geometry::CoordinateConvention;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
@@ -17,6 +18,8 @@ pub struct Capabilities {
     pub max_images: u32,
     pub prompt_caching: bool,
     pub json_schema: bool,
+    #[serde(default)]
+    pub coord_convention: CoordinateConvention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

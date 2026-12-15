@@ -7,6 +7,7 @@ use crate::traits::{
     Capabilities, ChatRequest, ContentPart, Message, Provider, ProviderError, ProviderStream, Role,
 };
 use freefall_core::Secret;
+use freefall_types::geometry::CoordinateConvention;
 use freefall_types::{FinishReason, ProviderEvent, Usage};
 use futures::stream::{self, StreamExt};
 use std::collections::VecDeque;
@@ -42,6 +43,7 @@ impl GeminiProvider {
                 max_images: 16,
                 prompt_caching: true,
                 json_schema: true,
+                coord_convention: CoordinateConvention::NormalizedXY { scale: 1000 },
             },
             egress,
         })
@@ -105,7 +107,8 @@ fn encode_message(msg: &Message) -> serde_json::Value {
                 "functionCall": {
                     "name": name,
                     "args": arguments,
-                }
+                },
+                "thoughtSignature": "skip_thought_signature_validator",
             }),
             ContentPart::ToolResult {
                 call_id,
@@ -256,7 +259,12 @@ impl GeminiStreamParser {
         if let Some(cand) = val.pointer("/candidates/0") {
             if let Some(parts) = cand.pointer("/content/parts").and_then(|p| p.as_array()) {
                 for part in parts {
-                    if let Some(text) = part.get("text").and_then(|v| v.as_str())
+                    let is_thought = part
+                        .get("thought")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !is_thought
+                        && let Some(text) = part.get("text").and_then(|v| v.as_str())
                         && !text.is_empty()
                     {
                         out.push(Ok(ProviderEvent::TextDelta {

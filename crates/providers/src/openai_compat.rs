@@ -9,6 +9,7 @@ use crate::traits::{
     Capabilities, ChatRequest, ContentPart, Message, Provider, ProviderError, ProviderStream, Role,
 };
 use freefall_core::{Secret, redact_secrets};
+use freefall_types::geometry::CoordinateConvention;
 use freefall_types::{FinishReason, ProviderEvent, Usage};
 use futures::stream::{self, StreamExt};
 use serde::Deserialize;
@@ -153,6 +154,7 @@ impl OpenAiCompatProvider {
                 max_images: 4,
                 prompt_caching: false,
                 json_schema: true,
+                coord_convention: CoordinateConvention::NormalizedXY { scale: 1000 },
             },
             egress,
         ))

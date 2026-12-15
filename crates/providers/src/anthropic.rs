@@ -44,6 +44,7 @@ impl AnthropicProvider {
                 max_images: 20,
                 prompt_caching: true,
                 json_schema: false,
+                coord_convention: Default::default(),
             },
             egress,
         })

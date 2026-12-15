@@ -103,10 +103,11 @@ pub enum GeometryError {
 }
 
 /// How a model expresses coordinates in its output. Declared per model profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoordinateConvention {
     /// Absolute pixels of the image the model received, `(x, y)`.
+    #[default]
     ImagePixels,
     /// Normalized to `0..=scale` on each axis, `(x, y)` order (e.g. scale 1000).
     NormalizedXY { scale: u32 },
