@@ -1,0 +1,9 @@
+# All network access must go through freefall_providers::egress::EgressClient,
+# which enforces the user-configured endpoint allowlist (see docs/adr/0005).
+disallowed-types = [
+    { path = "reqwest::Client", reason = "use freefall_providers::egress::EgressClient (egress allowlist)" },
+    { path = "reqwest::blocking::Client", reason = "use freefall_providers::egress::EgressClient (egress allowlist)", allow-invalid = true },
+]
+disallowed-methods = [
+    { path = "reqwest::get", reason = "use freefall_providers::egress::EgressClient (egress allowlist)", allow-invalid = true },
+]

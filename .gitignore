@@ -1,0 +1,13 @@
+/target
+**/node_modules
+/dist
+*.log
+.env
+.env.*
+# local eval outputs and recordings may contain screen data
+/evals/results/local/
+/evals/recordings/local/
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
