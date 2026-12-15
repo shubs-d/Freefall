@@ -1,20 +1,48 @@
 //! Freefall CLI entrypoint.
 
+mod agent;
 mod audit;
 mod doctor;
 mod key;
 mod run;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use freefall_core::Preset;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ProviderArg {
+    Fake,
+    Groq,
+    OpenaiCompat,
+    Anthropic,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PresetArg {
+    Careful,
+    Balanced,
+    Fast,
+}
+
+impl From<PresetArg> for Preset {
+    fn from(p: PresetArg) -> Self {
+        match p {
+            PresetArg::Careful => Preset::Careful,
+            PresetArg::Balanced => Preset::Balanced,
+            PresetArg::Fast => Preset::Fast,
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "freefall",
     version,
-    about = "Open-source, bring-your-own-model computer-use agent (Phase 0 foundations)."
+    about = "Open-source, bring-your-own-model computer-use agent."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -23,11 +51,38 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run a session against a deterministic fixture (live providers & desktop actuation land in Phase 1).
+    /// Run a session against a live provider (e.g. --provider groq) or deterministic fixture.
     Run {
         /// Prompt or instruction for the agent.
         prompt: String,
-        /// Path to a JSON fixture for FakeProvider (defaults to the built-in Phase 0 demo fixture).
+        /// Model provider adapter (defaults to `fake` when omitted or when `--fixture` is passed).
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
+        /// Model ID (e.g. `qwen/qwen3.8-27b` for Groq).
+        #[arg(long)]
+        model: Option<String>,
+        /// Override provider base URL (e.g. `http://127.0.0.1:11434/v1` for Ollama).
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Keychain account name under service `dev.freefall.app` (defaults to provider name).
+        #[arg(long)]
+        api_key_account: Option<String>,
+        /// X11 display to control (e.g. `:99` for Xvfb/Xephyr; defaults to `$DISPLAY`).
+        #[arg(long)]
+        display: Option<String>,
+        /// Run text/tool turns against the provider without OS screen capture or input.
+        #[arg(long)]
+        dry_run: bool,
+        /// Maximum agent steps per session.
+        #[arg(long, default_value_t = 15)]
+        max_steps: u32,
+        /// Preset controlling resolution, cursor speed, and encoding quality.
+        #[arg(long, value_enum)]
+        preset: Option<PresetArg>,
+        /// Auto-approve `Sensitive` policy confirmations (for sandboxed evals only).
+        #[arg(long)]
+        auto_approve_sensitive: bool,
+        /// Path to a JSON fixture for FakeProvider.
         #[arg(long)]
         fixture: Option<PathBuf>,
         /// Directory for the JSONL audit log (defaults to the platform data dir).
@@ -62,11 +117,33 @@ async fn main() -> ExitCode {
     let res = match cli.command {
         Command::Run {
             prompt,
+            provider,
+            model,
+            base_url,
+            api_key_account,
+            display,
+            dry_run,
+            max_steps,
+            preset,
+            auto_approve_sensitive,
             fixture,
             audit_dir,
-        } => run::exec(prompt, fixture, audit_dir)
-            .await
-            .map_err(Into::into),
+        } => run::exec(run::RunArgs {
+            prompt,
+            provider,
+            model,
+            base_url,
+            api_key_account,
+            display,
+            dry_run,
+            max_steps,
+            preset: preset.map(Into::into),
+            auto_approve_sensitive,
+            fixture,
+            audit_dir,
+        })
+        .await
+        .map_err(Into::into),
         Command::Doctor => doctor::exec().await,
         Command::Key { action } => key::exec(action),
         Command::Audit { action } => audit::exec(action),

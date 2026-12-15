@@ -1,64 +1,246 @@
-//! `freefall run`: dry-run runtime loop over the event bus, gate, fake provider, and audit log.
+//! `freefall run`: wires config, keychain, egress policy, provider, platform backend, and audit log.
 
+use crate::ProviderArg;
+use crate::agent::{self, AgentOptions, RuntimeCtx, StepTiming};
 use freefall_core::{
-    AppPaths, AuditWriter, BusRecvError, CancellationTree, EventBus, verify_chain,
+    AppPaths, AuditWriter, BusRecvError, Config, EventBus, KeyStore, OsKeychain, Preset,
+    verify_chain,
 };
-use freefall_providers::{ChatRequest, FakeProvider, Fixture, Message, Provider, ToolSpec};
-use freefall_types::{
-    ActionId, ActionRef, ActuationGate, EventKind, Outcome, ProviderEvent, SessionId, TaskId,
-    TurnId,
+use freefall_providers::{
+    AnthropicProvider, Capabilities, EgressClient, EgressPolicy, FakeProvider, Fixture,
+    GeminiProvider, OpenAiCompatProvider, Provider,
 };
-use futures::StreamExt;
+use freefall_types::{ActuationGate, EventKind, Outcome, SessionId, TaskId};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use url::Url;
 
 const BUILTIN_DEMO_FIXTURE: &str = include_str!("../../../evals/fixtures/phase0_demo.json");
+
+#[derive(Debug)]
+pub struct RunArgs {
+    pub prompt: String,
+    pub provider: Option<ProviderArg>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_account: Option<String>,
+    pub display: Option<String>,
+    pub dry_run: bool,
+    pub max_steps: u32,
+    pub preset: Option<Preset>,
+    pub auto_approve_sensitive: bool,
+    pub fixture: Option<PathBuf>,
+    pub audit_dir: Option<PathBuf>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     #[error("failed to load fixture: {0}")]
     Fixture(String),
-    #[error("config paths unavailable: {0}")]
-    Paths(#[from] freefall_core::ConfigError),
+    #[error("config error: {0}")]
+    Config(#[from] freefall_core::ConfigError),
+    #[error("keychain error: {0} (store it with `freefall key set <account>`)")]
+    Keychain(#[from] freefall_core::KeychainError),
+    #[error("egress error: {0}")]
+    Egress(#[from] freefall_providers::EgressError),
+    #[error("provider error: {0}")]
+    Provider(#[from] freefall_providers::ProviderError),
+    #[error("invalid URL '{0}': {1}")]
+    Url(String, String),
     #[error("audit error: {0}")]
     Audit(#[from] freefall_core::AuditError),
     #[error("audit verification failed: {0}")]
     Verify(#[from] freefall_core::AuditVerifyError),
-    #[error("provider stream error: {0}")]
-    Provider(#[from] freefall_providers::ProviderError),
-    #[error("actuation gate blocked: {0}")]
-    Gate(#[from] freefall_types::GateBlocked),
+    #[error("agent error: {0}")]
+    Agent(#[from] agent::AgentError),
+    #[error("platform setup error: {0}")]
+    Platform(String),
     #[error("audit writer task panicked")]
     Join,
 }
 
-pub async fn exec(
-    prompt: String,
-    fixture_path: Option<PathBuf>,
-    audit_dir_override: Option<PathBuf>,
-) -> Result<(), RunError> {
-    let provider = match fixture_path {
-        Some(p) => {
-            FakeProvider::from_fixture_file(&p).map_err(|e| RunError::Fixture(e.to_string()))?
-        }
+fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bool), RunError> {
+    if let Some(ref p) = args.fixture {
+        let fake =
+            FakeProvider::from_fixture_file(p).map_err(|e| RunError::Fixture(e.to_string()))?;
+        return Ok((Box::new(fake), true));
+    }
+
+    let kind = match args.provider {
+        Some(k) => k,
         None => {
+            // Default to deterministic fake dry-run if no live provider was requested.
             let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
                 .map_err(|e| RunError::Fixture(e.to_string()))?;
-            FakeProvider::from_fixture(fix)
+            return Ok((Box::new(FakeProvider::from_fixture(fix)), true));
         }
     };
 
-    let audit_dir = match audit_dir_override {
-        Some(d) => d,
-        None => AppPaths::detect()?.audit_dir(),
+    match kind {
+        ProviderArg::Fake => {
+            let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
+                .map_err(|e| RunError::Fixture(e.to_string()))?;
+            Ok((Box::new(FakeProvider::from_fixture(fix)), args.dry_run))
+        }
+        ProviderArg::Groq => {
+            let model = args
+                .model
+                .clone()
+                .unwrap_or_else(|| "qwen/qwen3.8-27b".into());
+            let base_str = args
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "https://api.groq.com/openai/v1".into());
+            let base_url =
+                Url::parse(&base_str).map_err(|e| RunError::Url(base_str, e.to_string()))?;
+            let account = args
+                .api_key_account
+                .clone()
+                .unwrap_or_else(|| "groq".into());
+            let key = OsKeychain.get(&account)?;
+            let mut origins = cfg.allowed_egress_origins();
+            origins.push(base_url.origin());
+            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let prov = if args.base_url.is_none() {
+                OpenAiCompatProvider::groq(model, key, egress)?
+            } else {
+                OpenAiCompatProvider::new(
+                    "groq",
+                    base_url,
+                    model,
+                    Some(key),
+                    Capabilities {
+                        vision: true,
+                        tool_calling: true,
+                        streaming: true,
+                        max_images: 4,
+                        json_schema: true,
+                        ..Capabilities::default()
+                    },
+                    egress,
+                )
+            };
+            Ok((Box::new(prov), args.dry_run))
+        }
+        ProviderArg::OpenaiCompat => {
+            let model = args
+                .model
+                .clone()
+                .unwrap_or_else(|| cfg.provider.model.clone());
+            let base_url = match &args.base_url {
+                Some(s) => Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?,
+                None => cfg.provider.base_url.clone(),
+            };
+            let account = args
+                .api_key_account
+                .clone()
+                .or_else(|| cfg.provider.api_key_account.clone());
+            let key = match account {
+                Some(acc) => Some(OsKeychain.get(&acc)?),
+                None => None,
+            };
+            let mut origins = cfg.allowed_egress_origins();
+            origins.push(base_url.origin());
+            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let prov = OpenAiCompatProvider::new(
+                "openai-compat",
+                base_url,
+                model,
+                key,
+                Capabilities {
+                    vision: true,
+                    tool_calling: true,
+                    streaming: true,
+                    max_images: 4,
+                    json_schema: true,
+                    ..Capabilities::default()
+                },
+                egress,
+            );
+            Ok((Box::new(prov), args.dry_run))
+        }
+        ProviderArg::Anthropic => {
+            let model = args
+                .model
+                .clone()
+                .unwrap_or_else(|| "claude-sonnet-4-20250514".into());
+            let base_url = match &args.base_url {
+                Some(s) => {
+                    Some(Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?)
+                }
+                None => None,
+            };
+            let account = args
+                .api_key_account
+                .clone()
+                .unwrap_or_else(|| "anthropic".into());
+            let key = OsKeychain.get(&account)?;
+            let mut origins = cfg.allowed_egress_origins();
+            let origin = base_url.as_ref().map(Url::origin).unwrap_or_else(|| {
+                Url::parse("https://api.anthropic.com")
+                    .expect("static valid url")
+                    .origin()
+            });
+            origins.push(origin);
+            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let mut prov = AnthropicProvider::new(model, key, egress)?;
+            if let Some(u) = base_url {
+                prov = prov.with_base_url(u);
+            }
+            Ok((Box::new(prov), args.dry_run))
+        }
+        ProviderArg::Gemini => {
+            let model = args
+                .model
+                .clone()
+                .unwrap_or_else(|| "gemini-2.5-flash".into());
+            let base_url = match &args.base_url {
+                Some(s) => {
+                    Some(Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?)
+                }
+                None => None,
+            };
+            let account = args
+                .api_key_account
+                .clone()
+                .unwrap_or_else(|| "gemini".into());
+            let key = OsKeychain.get(&account)?;
+            let mut origins = cfg.allowed_egress_origins();
+            let origin = base_url.as_ref().map(Url::origin).unwrap_or_else(|| {
+                Url::parse("https://generativelanguage.googleapis.com")
+                    .expect("static valid url")
+                    .origin()
+            });
+            origins.push(origin);
+            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let mut prov = GeminiProvider::new(model, key, egress)?;
+            if let Some(u) = base_url {
+                prov = prov.with_base_url(u);
+            }
+            Ok((Box::new(prov), args.dry_run))
+        }
+    }
+}
+
+pub async fn exec(args: RunArgs) -> Result<(), RunError> {
+    let paths = AppPaths::detect()?;
+    let cfg = Config::load_or_default(&paths.config_file())?;
+    let audit_dir = args.audit_dir.clone().unwrap_or_else(|| paths.audit_dir());
+
+    let (provider, force_dry) = build_provider(&args, &cfg)?;
+    let opts = AgentOptions {
+        prompt: args.prompt.clone(),
+        preset: args.preset.unwrap_or(cfg.preset),
+        max_steps: args.max_steps,
+        dry_run: args.dry_run || force_dry,
+        auto_approve_sensitive: args.auto_approve_sensitive,
     };
 
     let session = SessionId::new();
     let task = TaskId::new();
     let bus = Arc::new(EventBus::new());
     let gate = Arc::new(ActuationGate::new());
-    let cancel = CancellationTree::new();
 
     let mut sub = bus.subscribe();
     let mut writer = AuditWriter::open_in_dir(&audit_dir, session)?;
@@ -91,106 +273,109 @@ pub async fn exec(
     bus.publish(
         session,
         EventKind::TextCommand {
-            text: prompt.clone(),
+            text: opts.prompt.clone(),
         },
     );
 
-    let turn = TurnId::new();
-    let turn_token = CancellationTree::child_turn(&cancel.child_task());
-    bus.publish(session, EventKind::TurnStarted { turn });
-
-    let req = ChatRequest {
-        system_prompt: "Phase 0 dry-run".to_owned(),
-        messages: vec![Message::user_text(prompt.clone())],
-        tools: vec![ToolSpec {
-            name: "annotate".to_owned(),
-            description: "Phase 0 placeholder tool".to_owned(),
-            parameters: serde_json::json!({"type": "object"}),
-        }],
-        max_tokens: 256,
+    let rt = RuntimeCtx {
+        bus: Arc::clone(&bus),
+        gate: Arc::clone(&gate),
+        session,
     };
-
-    let mut stream = provider.stream(req);
-    let mut narration = String::new();
-    let mut simulated_actions = 0usize;
-
-    while let Some(item) = tokio::select! {
-        _ = turn_token.cancelled() => None,
-        next = stream.next() => next,
-    } {
-        let ev = item?;
-        bus.publish(
-            session,
-            EventKind::Model {
-                turn,
-                event: ev.clone(),
-            },
-        );
-        match ev {
-            ProviderEvent::TextDelta { text } => narration.push_str(&text),
-            ProviderEvent::ToolCallComplete {
-                name, arguments, ..
-            } => {
-                if !narration.trim().is_empty() {
-                    bus.publish(
-                        session,
-                        EventKind::Narration {
-                            text: narration.trim().to_owned(),
-                        },
-                    );
-                    narration.clear();
-                }
-                let epoch = gate.begin_action()?;
-                let _permit = gate.permit(epoch)?;
-                let action_ref = ActionRef {
-                    id: ActionId::new(),
-                    tool: name,
-                    summary: format!("Phase 0 dry-run: {arguments}"),
-                    frame: None,
-                };
-                bus.publish(
-                    session,
-                    EventKind::ActionStarted {
-                        action: action_ref.clone(),
-                    },
-                );
-                bus.publish(
-                    session,
-                    EventKind::ActionFinished {
-                        action: action_ref,
-                        duration_ms: 0,
-                    },
-                );
-                simulated_actions += 1;
-            }
-            ProviderEvent::Usage(_) | ProviderEvent::ToolCallDelta { .. } => {}
-            ProviderEvent::Finished { .. } => {
-                if !narration.trim().is_empty() {
-                    bus.publish(
-                        session,
-                        EventKind::Narration {
-                            text: narration.trim().to_owned(),
-                        },
-                    );
-                    narration.clear();
-                }
-            }
-        }
-    }
+    let (outcome, timings) = if opts.dry_run {
+        agent::run_dry(provider.as_ref(), &opts, &rt).await?
+    } else {
+        run_platform_live(provider.as_ref(), args.display.as_deref(), &opts, &rt).await?
+    };
 
     bus.publish(
         session,
         EventKind::SessionEnded {
-            outcome: Outcome::Done(format!(
-                "Phase 0 dry-run complete ({simulated_actions} simulated action(s)); OS capture/input land in Phase 1."
-            )),
+            outcome: outcome.clone(),
         },
     );
 
+    drop(rt);
     drop(bus);
     let logged = audit_handle.await.map_err(|_| RunError::Join)??;
     let verified = verify_chain(&audit_path)?;
 
+    print_summary(
+        session,
+        provider.as_ref(),
+        &outcome,
+        &timings,
+        &audit_path,
+        logged,
+        verified,
+    );
+
+    if matches!(outcome, Outcome::Failed(_)) {
+        return Err(RunError::Platform(format!("{outcome:?}")));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn run_platform_live(
+    provider: &dyn Provider,
+    display: Option<&str>,
+    opts: &AgentOptions,
+    rt: &RuntimeCtx,
+) -> Result<(Outcome, Vec<StepTiming>), RunError> {
+    use freefall_input::HumanActuator;
+    use freefall_platform_linux::x11::{X11Capture, X11Input, X11Overlay, X11TakeoverMonitor};
+
+    let capture = X11Capture::connect(display)
+        .map_err(|e| RunError::Platform(format!("X11 capture: {e}")))?;
+    let input =
+        X11Input::connect(display).map_err(|e| RunError::Platform(format!("X11 input: {e}")))?;
+    let mut overlay = X11Overlay::connect(display)
+        .map_err(|e| RunError::Platform(format!("X11 overlay: {e}")))?;
+    if !overlay.is_active() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "note: no X11 compositor detected on target display; visual overlay disabled"
+        );
+    }
+
+    let monitor = X11TakeoverMonitor::start(
+        display,
+        Arc::clone(&rt.gate),
+        Arc::clone(&rt.bus),
+        rt.session,
+    )
+    .map_err(RunError::Platform)?;
+
+    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset));
+
+    let res = agent::run_live(provider, &capture, &mut actuator, &mut overlay, opts, rt).await;
+    monitor.stop();
+    Ok(res?)
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn run_platform_live(
+    _provider: &dyn Provider,
+    _display: Option<&str>,
+    _opts: &AgentOptions,
+    _rt: &RuntimeCtx,
+) -> Result<(Outcome, Vec<StepTiming>), RunError> {
+    Err(RunError::Platform(
+        "live desktop actuation is currently implemented for Linux X11 only; pass `--dry-run` on this OS (Windows lands in Phase 1b)"
+            .into(),
+    ))
+}
+
+fn print_summary(
+    session: SessionId,
+    provider: &dyn Provider,
+    outcome: &Outcome,
+    timings: &[StepTiming],
+    audit_path: &std::path::Path,
+    logged: usize,
+    verified: usize,
+) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "session:  {session}");
     let _ = writeln!(
@@ -199,11 +384,29 @@ pub async fn exec(
         provider.name(),
         provider.model_id()
     );
-    let _ = writeln!(out, "actions:  {simulated_actions} (dry-run)");
+    let _ = writeln!(out, "outcome:  {outcome:?}");
+    if !timings.is_empty() {
+        let _ = writeln!(out, "timings:");
+        for t in timings {
+            let _ = writeln!(
+                out,
+                "  step {:<2} cap={}ms enc={}ms ttft={}ms model={}ms act={}ms settle={}ms total={}ms tokens=({}in/{}out)",
+                t.step,
+                t.capture_ms,
+                t.encode_ms,
+                t.ttft_ms,
+                t.model_ms,
+                t.actuate_ms,
+                t.settle_ms,
+                t.total_ms,
+                t.usage.input_tokens,
+                t.usage.output_tokens,
+            );
+        }
+    }
     let _ = writeln!(
         out,
         "audit:    {} ({logged} events, chain verified: {verified})",
         audit_path.display()
     );
-    Ok(())
 }

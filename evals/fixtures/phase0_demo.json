@@ -24,6 +24,10 @@
         "name": "annotate",
         "arguments": {
           "kind": "box",
+          "x": 100,
+          "y": 100,
+          "w": 200,
+          "h": 80,
           "label": "Phase 0 dry-run target"
         }
       },
@@ -35,7 +39,28 @@
       },
       {
         "type": "finished",
-        "reason": "stop"
+        "reason": "tool_calls"
+      }
+    ],
+    [
+      {
+        "type": "tool_call_complete",
+        "index": 0,
+        "id": "call_demo_2",
+        "name": "done",
+        "arguments": {
+          "summary": "Dry-run highlight complete"
+        }
+      },
+      {
+        "type": "usage",
+        "input_tokens": 150,
+        "output_tokens": 12,
+        "cached_input_tokens": 0
+      },
+      {
+        "type": "finished",
+        "reason": "tool_calls"
       }
     ]
   ]

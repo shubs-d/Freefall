@@ -14,7 +14,11 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+freefall-capture.workspace = true
 freefall-core.workspace = true
+freefall-input.workspace = true
+freefall-overlay.workspace = true
+freefall-policy.workspace = true
 freefall-providers.workspace = true
 freefall-types.workspace = true
 futures.workspace = true
@@ -24,6 +28,10 @@ time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+freefall-platform-linux.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
