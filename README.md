@@ -1,6 +1,6 @@
 # Freefall
 
-An open-source, bring-your-own-model computer-use agent.
+An open-source alternative to OpenAI's Skydive, bring-your-own-model computer-use agent.
 
 > **Status: Phase 0 (Foundations).** Core event bus, lock-free control-plane gate, OS keychain integration, allowlisted network egress client, hash-chained audit log, deterministic `FakeProvider`, and the `freefall` CLI are implemented. Screen capture, OS input actuation, live model adapters, the native overlay, and the Tauri desktop UI land in Phase 1.
 
