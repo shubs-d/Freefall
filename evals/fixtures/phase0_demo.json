@@ -1,0 +1,42 @@
+{
+  "name": "fake-phase0-demo",
+  "model_id": "fake-v0",
+  "capabilities": {
+    "vision": true,
+    "tool_calling": true,
+    "streaming": true,
+    "native_audio": false,
+    "native_video": false,
+    "max_images": 4,
+    "prompt_caching": false,
+    "json_schema": true
+  },
+  "turns": [
+    [
+      {
+        "type": "text_delta",
+        "text": "Highlighting target area"
+      },
+      {
+        "type": "tool_call_complete",
+        "index": 0,
+        "id": "call_demo_1",
+        "name": "annotate",
+        "arguments": {
+          "kind": "box",
+          "label": "Phase 0 dry-run target"
+        }
+      },
+      {
+        "type": "usage",
+        "input_tokens": 120,
+        "output_tokens": 24,
+        "cached_input_tokens": 0
+      },
+      {
+        "type": "finished",
+        "reason": "stop"
+      }
+    ]
+  ]
+}

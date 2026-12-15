@@ -1,0 +1,32 @@
+[package]
+name = "freefall-cli"
+description = "Headless CLI for Freefall."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freefall"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+freefall-core.workspace = true
+freefall-providers.workspace = true
+freefall-types.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
