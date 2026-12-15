@@ -617,6 +617,26 @@ where
             bus.publish(session, EventKind::Narration { text: trimmed });
         }
 
+        match gate.state() {
+            GateState::Stopped => {
+                let _ = writeln!(io::stdout().lock(), "[stopped] Session stopped by user.");
+                scene.status = OverlayStatus::Stopped;
+                let _ = overlay.present(&scene);
+                return Ok((Outcome::Stopped(StopReason::UserCommand), timings));
+            }
+            GateState::Paused => {
+                let _ = writeln!(
+                    io::stdout().lock(),
+                    "[paused] You have control (physical input detected)."
+                );
+                scene.status = OverlayStatus::Paused;
+                scene.caption = Some("You have control".into());
+                let _ = overlay.present(&scene);
+                return Ok((Outcome::Stopped(StopReason::UserCommand), timings));
+            }
+            GateState::Running => {}
+        }
+
         if tool_calls.is_empty() {
             timings.push(StepTiming {
                 step,

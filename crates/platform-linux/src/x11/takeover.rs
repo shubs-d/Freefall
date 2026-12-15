@@ -19,6 +19,8 @@ use x11rb::protocol::xproto::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 const DOUBLE_ESC_WINDOW: Duration = Duration::from_millis(500);
+const STARTUP_SETTLE_WINDOW: Duration = Duration::from_millis(350);
+const MOTION_COALESCE_WINDOW: Duration = Duration::from_millis(150);
 
 #[derive(Debug)]
 pub struct X11TakeoverMonitor {
@@ -79,19 +81,23 @@ impl X11TakeoverMonitor {
         let handle = thread::Builder::new()
             .name("x11-takeover".into())
             .spawn(move || {
-                let mut last_esc: Option<Instant> = None;
+                let started_at = Instant::now();
+                let mut ctx = MonitorCtx {
+                    xtest_devices,
+                    esc_keycode,
+                    last_esc: None,
+                    last_motion: None,
+                    gate,
+                    bus,
+                    session,
+                };
                 while !stop_flag.load(Ordering::Relaxed) {
                     match conn.poll_for_event() {
                         Ok(Some(ev)) => {
-                            handle_xi_event(
-                                &ev,
-                                &xtest_devices,
-                                esc_keycode,
-                                &mut last_esc,
-                                &gate,
-                                &bus,
-                                session,
-                            );
+                            if started_at.elapsed() < STARTUP_SETTLE_WINDOW {
+                                continue;
+                            }
+                            handle_xi_event(&ev, &mut ctx);
                         }
                         Ok(None) => thread::sleep(Duration::from_millis(15)),
                         Err(_) => break,
@@ -142,20 +148,32 @@ fn find_escape_keycode(conn: &RustConnection) -> Option<u32> {
     None
 }
 
-fn handle_xi_event(
-    ev: &Event,
-    xtest_devices: &HashSet<DeviceId>,
+struct MonitorCtx {
+    xtest_devices: HashSet<DeviceId>,
     esc_keycode: Option<u32>,
-    last_esc: &mut Option<Instant>,
-    gate: &ActuationGate,
-    bus: &EventBus,
+    last_esc: Option<Instant>,
+    last_motion: Option<Instant>,
+    gate: Arc<ActuationGate>,
+    bus: Arc<EventBus>,
     session: SessionId,
-) {
+}
+
+fn handle_xi_event(ev: &Event, ctx: &mut MonitorCtx) {
     match ev {
         Event::XinputRawMotion(m) => {
-            if !xtest_devices.contains(&m.sourceid) && gate.pause() {
-                bus.publish(
-                    session,
+            if ctx.xtest_devices.contains(&m.sourceid) {
+                return;
+            }
+            // Require 2 motion events within 150 ms to filter single-packet
+            // window-mapping / Xephyr focus jitter while still pausing < 40 ms.
+            let now = Instant::now();
+            let is_sustained = ctx
+                .last_motion
+                .is_some_and(|prev| now.duration_since(prev) <= MOTION_COALESCE_WINDOW);
+            ctx.last_motion = Some(now);
+            if is_sustained && ctx.gate.pause() {
+                ctx.bus.publish(
+                    ctx.session,
                     EventKind::UserTookOver {
                         source: TakeoverSource::Mouse,
                     },
@@ -163,9 +181,9 @@ fn handle_xi_event(
             }
         }
         Event::XinputRawButtonPress(b) => {
-            if !xtest_devices.contains(&b.sourceid) && gate.pause() {
-                bus.publish(
-                    session,
+            if !ctx.xtest_devices.contains(&b.sourceid) && ctx.gate.pause() {
+                ctx.bus.publish(
+                    ctx.session,
                     EventKind::UserTookOver {
                         source: TakeoverSource::Mouse,
                     },
@@ -173,30 +191,30 @@ fn handle_xi_event(
             }
         }
         Event::XinputRawKeyPress(k) => {
-            if xtest_devices.contains(&k.sourceid) {
+            if ctx.xtest_devices.contains(&k.sourceid) {
                 return;
             }
-            if esc_keycode == Some(k.detail) {
+            if ctx.esc_keycode == Some(k.detail) {
                 let now = Instant::now();
-                if let Some(prev) = *last_esc
+                if let Some(prev) = ctx.last_esc
                     && now.duration_since(prev) <= DOUBLE_ESC_WINDOW
                 {
-                    if gate.stop() {
-                        bus.publish(
-                            session,
+                    if ctx.gate.stop() {
+                        ctx.bus.publish(
+                            ctx.session,
                             EventKind::Stop {
                                 reason: StopReason::DoubleEsc,
                             },
                         );
                     }
-                    *last_esc = None;
+                    ctx.last_esc = None;
                     return;
                 }
-                *last_esc = Some(now);
+                ctx.last_esc = Some(now);
             }
-            if gate.pause() {
-                bus.publish(
-                    session,
+            if ctx.gate.pause() {
+                ctx.bus.publish(
+                    ctx.session,
                     EventKind::UserTookOver {
                         source: TakeoverSource::Keyboard,
                     },

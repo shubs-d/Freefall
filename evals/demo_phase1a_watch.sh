@@ -58,6 +58,9 @@ fi
   $FALLBACK_ARGS \
   --display "$DISP" \
   --preset balanced \
-  --max-steps 8
+  --max-steps 8 || true
 
 echo "Saved output: $(cat "$OUT" 2>/dev/null || echo 'none')"
+if [[ -t 0 ]]; then
+  read -r -p "Press Enter to close the Xephyr demo window..."
+fi
