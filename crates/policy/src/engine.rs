@@ -1,0 +1,403 @@
+//! Deterministic action risk classification and authorization boundary.
+
+use crate::action::ProposedAction;
+use freefall_types::RiskClass;
+use freefall_types::geometry::{CapturePx, Rect};
+
+/// Context about the currently focused desktop state when evaluating an action.
+#[derive(Debug, Clone, Default)]
+pub struct ActionContext {
+    pub focused_app: Option<String>,
+    pub focused_title: Option<String>,
+    /// Screen regions owned by Freefall itself (confirm cards, Stop button) that
+    /// the agent is never allowed to click or drag into.
+    pub protected_rects: Vec<Rect<CapturePx>>,
+}
+
+/// An action cleared by [`PolicyEngine`] (or confirmed by the physical user).
+///
+/// Fields are intentionally private so no external crate can forge one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthorizedAction {
+    action: ProposedAction,
+    risk: RiskClass,
+    reason: String,
+}
+
+impl AuthorizedAction {
+    pub fn action(&self) -> &ProposedAction {
+        &self.action
+    }
+
+    pub fn risk(&self) -> RiskClass {
+        self.risk
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+/// A sensitive action held for explicit user confirmation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingConfirmation {
+    pub proposal: ProposedAction,
+    pub risk: RiskClass,
+    pub reason: String,
+}
+
+impl PendingConfirmation {
+    /// Only an explicit physical user approval (`confirmed_by_user == true`)
+    /// converts a pending confirmation into an [`AuthorizedAction`].
+    pub fn approve(self, confirmed_by_user: bool) -> Option<AuthorizedAction> {
+        if confirmed_by_user {
+            Some(AuthorizedAction {
+                action: self.proposal,
+                risk: self.risk,
+                reason: format!("user confirmed: {}", self.reason),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PolicyOutcome {
+    Allow(AuthorizedAction),
+    NeedsConfirmation(PendingConfirmation),
+    HandOff { reason: String },
+    Deny { reason: String },
+}
+
+const DENY_APP_KEYWORDS: &[&str] = &[
+    "keepass",
+    "1password",
+    "bitwarden",
+    "lastpass",
+    "polkit",
+    "pkexec",
+    "pinentry",
+    "gnome-keyring",
+    "kwallet",
+    "seahorse",
+];
+
+const DENY_TITLE_KEYWORDS: &[&str] = &[
+    "password",
+    "passphrase",
+    "unlock keyring",
+    "authenticate",
+    "authentication required",
+    "sudo",
+    "uac",
+    "secure desktop",
+    "online banking",
+];
+
+const TERMINAL_KEYWORDS: &[&str] = &[
+    "xterm",
+    "foot",
+    "alacritty",
+    "kitty",
+    "ghostty",
+    "konsole",
+    "gnome-terminal",
+    "wezterm",
+    "terminator",
+    "urxvt",
+    "st",
+    "bash",
+    "zsh",
+    "fish",
+    "powershell",
+    "cmd.exe",
+];
+
+const SENSITIVE_BUTTON_VERBS: &[&str] = &[
+    "send",
+    "delete",
+    "remove",
+    "erase",
+    "purchase",
+    "buy",
+    "pay",
+    "checkout",
+    "transfer",
+    "install",
+    "uninstall",
+    "format",
+    "shutdown",
+    "reboot",
+    "publish",
+    "post",
+    "submit order",
+    "confirm payment",
+];
+
+/// Deterministic policy engine v1.
+#[derive(Debug, Default, Clone)]
+pub struct PolicyEngine;
+
+impl PolicyEngine {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn evaluate(&self, action: ProposedAction, ctx: &ActionContext) -> PolicyOutcome {
+        let app_lc = ctx
+            .focused_app
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let title_lc = ctx
+            .focused_title
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        // 1. ReadOnly actions are always allowed (even if we're just reporting/asking).
+        if matches!(
+            action,
+            ProposedAction::Wait { .. }
+                | ProposedAction::Annotate { .. }
+                | ProposedAction::Say { .. }
+                | ProposedAction::AskUser { .. }
+                | ProposedAction::Done { .. }
+                | ProposedAction::Fail { .. }
+        ) {
+            return PolicyOutcome::Allow(AuthorizedAction {
+                action,
+                risk: RiskClass::ReadOnly,
+                reason: "read-only / narration action".into(),
+            });
+        }
+
+        // 2. Deny / HandOff when focused on credential/auth/banking contexts.
+        if let Some(kw) = DENY_APP_KEYWORDS.iter().find(|&&k| app_lc.contains(k)) {
+            return PolicyOutcome::HandOff {
+                reason: format!("focused app matched protected keyword '{kw}'"),
+            };
+        }
+        if let Some(kw) = DENY_TITLE_KEYWORDS.iter().find(|&&k| title_lc.contains(k)) {
+            return PolicyOutcome::HandOff {
+                reason: format!("focused window title matched protected context '{kw}'"),
+            };
+        }
+
+        // 3. Protect Freefall's own UI from synthetic clicks/drags.
+        if let Some((px, py)) = pointer_target(&action)
+            && ctx.protected_rects.iter().any(|r| point_in_rect(px, py, r))
+        {
+            return PolicyOutcome::Deny {
+                reason: "cannot target Freefall's own protected UI".into(),
+            };
+        }
+
+        // 4. Sensitive checks.
+        let in_terminal = TERMINAL_KEYWORDS
+            .iter()
+            .any(|&k| contains_word(&app_lc, k) || contains_word(&title_lc, k));
+
+        match &action {
+            ProposedAction::Click { target_label, .. }
+            | ProposedAction::Drag { target_label, .. } => {
+                if let Some(lbl) = target_label {
+                    let lbl_lc = lbl.to_ascii_lowercase();
+                    if let Some(verb) = SENSITIVE_BUTTON_VERBS
+                        .iter()
+                        .find(|&&v| contains_word(&lbl_lc, v))
+                    {
+                        let reason = format!("target '{lbl}' matched sensitive verb '{verb}'");
+                        return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                            proposal: action,
+                            risk: RiskClass::Sensitive,
+                            reason,
+                        });
+                    }
+                }
+            }
+            ProposedAction::TypeText { text } => {
+                if in_terminal {
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason: "typing into a terminal/shell requires confirmation".into(),
+                    });
+                }
+                if text.len() > 2000 {
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason: "bulk text entry (>2000 bytes) requires confirmation".into(),
+                    });
+                }
+            }
+            ProposedAction::PressKey { combo } => {
+                let c = combo.to_ascii_lowercase();
+                if in_terminal && (c == "return" || c == "enter") {
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason: "executing a terminal command requires confirmation".into(),
+                    });
+                }
+                if c.contains("shift+delete")
+                    || c.contains("ctrl+alt+delete")
+                    || (c.contains("ctrl+return")
+                        && (title_lc.contains("mail") || title_lc.contains("compose")))
+                {
+                    let reason = format!("key combo '{combo}' is classified sensitive");
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason,
+                    });
+                }
+            }
+            _ => {}
+        }
+
+        // 5. Default reversible action.
+        PolicyOutcome::Allow(AuthorizedAction {
+            action,
+            risk: RiskClass::Reversible,
+            reason: "reversible desktop action".into(),
+        })
+    }
+}
+
+fn pointer_target(action: &ProposedAction) -> Option<(f64, f64)> {
+    match action {
+        ProposedAction::Click { x, y, .. }
+        | ProposedAction::Move { x, y }
+        | ProposedAction::Scroll { x, y, .. } => Some((*x, *y)),
+        ProposedAction::Drag { to_x, to_y, .. } => Some((*to_x, *to_y)),
+        _ => None,
+    }
+}
+
+fn point_in_rect(x: f64, y: f64, r: &Rect<CapturePx>) -> bool {
+    x >= r.x as f64
+        && y >= r.y as f64
+        && x < (r.x + i64::from(r.w)) as f64
+        && y < (r.y + i64::from(r.h)) as f64
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    if haystack == word {
+        return true;
+    }
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == word)
+        || (word.contains(' ') && haystack.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::{MouseButton, parse_tool_call};
+
+    #[test]
+    fn parses_valid_and_rejects_bad_tool_calls() {
+        let click = parse_tool_call(
+            "click",
+            &serde_json::json!({"x": 100, "y": 200, "target_label": "Save Draft"}),
+        )
+        .expect("click");
+        assert!(matches!(
+            click,
+            ProposedAction::Click {
+                button: MouseButton::Left,
+                clicks: 1,
+                ..
+            }
+        ));
+        assert!(parse_tool_call("unknown", &serde_json::json!({})).is_err());
+        assert!(parse_tool_call("click", &serde_json::json!({"x": -5, "y": 10})).is_err());
+    }
+
+    #[test]
+    fn enforces_protected_rects_and_credential_handoff() {
+        let engine = PolicyEngine::new();
+        let ctx = ActionContext {
+            focused_app: Some("KeePassXC".into()),
+            focused_title: Some("Unlock Database".into()),
+            protected_rects: vec![],
+        };
+        let click = ProposedAction::Click {
+            x: 50.0,
+            y: 50.0,
+            button: MouseButton::Left,
+            clicks: 1,
+            target_label: None,
+        };
+        assert!(matches!(
+            engine.evaluate(click.clone(), &ctx),
+            PolicyOutcome::HandOff { .. }
+        ));
+
+        let self_ctx = ActionContext {
+            focused_app: Some("notes".into()),
+            focused_title: Some("Notes".into()),
+            protected_rects: vec![Rect::new(0, 0, 120, 80)],
+        };
+        assert!(matches!(
+            engine.evaluate(click, &self_ctx),
+            PolicyOutcome::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn requires_confirmation_for_send_and_terminal_input() {
+        let engine = PolicyEngine::new();
+        let email_ctx = ActionContext {
+            focused_app: Some("email".into()),
+            focused_title: Some("Compose Email".into()),
+            protected_rects: vec![],
+        };
+
+        // Saving draft is reversible; sending email is sensitive.
+        let save_draft = ProposedAction::Click {
+            x: 100.0,
+            y: 200.0,
+            button: MouseButton::Left,
+            clicks: 1,
+            target_label: Some("Save Draft".into()),
+        };
+        assert!(matches!(
+            engine.evaluate(save_draft, &email_ctx),
+            PolicyOutcome::Allow(_)
+        ));
+
+        let send_btn = ProposedAction::Click {
+            x: 220.0,
+            y: 200.0,
+            button: MouseButton::Left,
+            clicks: 1,
+            target_label: Some("Send Email".into()),
+        };
+        match engine.evaluate(send_btn, &email_ctx) {
+            PolicyOutcome::NeedsConfirmation(pending) => {
+                assert!(pending.clone().approve(false).is_none());
+                let auth = pending.approve(true).expect("approved");
+                assert_eq!(auth.risk(), RiskClass::Sensitive);
+            }
+            other => panic!("expected confirmation, got {other:?}"),
+        }
+
+        let term_ctx = ActionContext {
+            focused_app: Some("foot".into()),
+            focused_title: Some("bash".into()),
+            protected_rects: vec![],
+        };
+        let type_cmd = ProposedAction::TypeText {
+            text: "rm -rf /tmp/foo".into(),
+        };
+        assert!(matches!(
+            engine.evaluate(type_cmd, &term_ctx),
+            PolicyOutcome::NeedsConfirmation(_)
+        ));
+    }
+}
