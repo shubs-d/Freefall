@@ -26,9 +26,18 @@ fn has_bin(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn has_tkinter() -> bool {
+    Command::new("python3")
+        .args(["-c", "import tkinter"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 #[tokio::test]
 async fn x11_xvfb_capture_click_type_and_takeover_smoke() {
-    if !has_bin("Xvfb") || !has_bin("python3") {
+    if !has_bin("Xvfb") || !has_bin("python3") || !has_tkinter() {
         return;
     }
 

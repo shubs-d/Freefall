@@ -18,13 +18,18 @@ Everything below is intentionally deferred or unverified as of **Phase 1a**. No 
 
 ## Measured Phase 1a Timings & Honest Eval Results
 
+- **Gemini `--dry-run` (`gemini-3.5-flash-lite`, release build):**
+  - Step 1: `ttft=2475ms`, `model=2475ms`, `tokens=(252in/21out)`
+  - Step 2: `ttft=878ms`, `model=880ms`, `tokens=(284in/29out)`
+  - Outcome: `Done`, 15-event SHA-256 audit chain verified.
+- **Gemini + `Xvfb` 1280×720 (`Balanced` preset -> `1024x576` JPEG, `NormalizedXY { scale: 1000 }`):**
+  - **Eval pass rate: `5 / 5` passed** (`Notes`, `Form`, `Email Draft`, `Search 3rd Result`, `Rename File`), with all 5 session audit hash chains verified (`46`–`54` events each).
+  - Capture/encode across all 12 steps: `cap=2–9ms`, `enc=26–51ms` (median ~`37ms` capture+encode).
+  - Model TTFT: `1565–2780ms` typical (two steps at `7726–8247ms` due to thinking/API variance); actuation `267–1018ms` (smooth cursor motion across batched actions); settle `373–445ms`; step totals `2281–8370ms`.
 - **Groq `--dry-run` (`qwen/qwen3.8-27b`, release build):**
   - Step 1: `ttft=441ms`, `model=443ms`, `tokens=(519in/32out)`
   - Step 2: `ttft=320ms`, `model=320ms`, `tokens=(569in/37out)`
   - Outcome: `Done`, 19-event SHA-256 audit chain verified.
-- **Groq + `Xvfb` 1280×720 (`Balanced` preset -> `1024x576` JPEG, release build):**
+- **Groq + `Xvfb` 1280×720 (earlier pre-`NormalizedXY` run on `8,000 TPM` free-tier key):**
   - Unthrottled step 1 (`notes_app.py`): `cap=5ms`, `enc=41ms` (`46ms` capture+encode), `ttft=596ms`, `act=207ms`, `settle=312ms`, `total=1167ms` (`2250` input tokens).
-  - Capture/encode across steps 1–6: `cap=2–6ms`, `enc=29–41ms`.
-  - **Eval status (honest):** `0/2` completed before stopping the 5-task run to conserve the user's `100 RPD` quota (`71` requests remaining). Two bottlenecks observed:
-    1. The test Groq free-tier key enforces `8,000 TPM` (`x-ratelimit-limit-tokens: 8000`), triggering HTTP 429 `Retry-After` waits (`8–35 s` per step) once a run exceeded 1 turn (`~2,250–2,800` input tokens/step).
-    2. `qwen/qwen3.8-27b` emitted 1 action per turn and missed small input boxes vertically by 15–40 px on steps 1/3 before correcting on step 5, hitting `--max-steps 6` before clicking Save. Dedicated GUI grounding + AT-SPI2/OCR (Phase 2) address this directly.
+  - **Eval status (honest):** `0/2` completed before stopping to conserve the `100 RPD` quota (`8,000 TPM` limit triggered 8–35 s `429` backoffs after step 1, and that run preceded the `NormalizedXY { scale: 1000 }` fix). Use `--provider groq --fallback-provider gemini` to automatically fall back to Gemini on Groq rate limits or failures.

@@ -58,9 +58,15 @@ enum Command {
         /// Model provider adapter (defaults to `fake` when omitted or when `--fixture` is passed).
         #[arg(long, value_enum)]
         provider: Option<ProviderArg>,
-        /// Model ID (e.g. `qwen/qwen3.8-27b` for Groq).
+        /// Model ID (e.g. `qwen/qwen3.8-27b` for Groq, `gemini-3.5-flash-lite` for Gemini).
         #[arg(long)]
         model: Option<String>,
+        /// Optional fallback provider if the primary provider fails or rate-limits before streaming.
+        #[arg(long, value_enum)]
+        fallback_provider: Option<ProviderArg>,
+        /// Optional model ID override for `--fallback-provider`.
+        #[arg(long)]
+        fallback_model: Option<String>,
         /// Override provider base URL (e.g. `http://127.0.0.1:11434/v1` for Ollama).
         #[arg(long)]
         base_url: Option<String>,
@@ -119,6 +125,8 @@ async fn main() -> ExitCode {
             prompt,
             provider,
             model,
+            fallback_provider,
+            fallback_model,
             base_url,
             api_key_account,
             display,
@@ -132,6 +140,8 @@ async fn main() -> ExitCode {
             prompt,
             provider,
             model,
+            fallback_provider,
+            fallback_model,
             base_url,
             api_key_account,
             display,

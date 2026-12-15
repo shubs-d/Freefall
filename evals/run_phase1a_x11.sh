@@ -43,19 +43,26 @@ wait_ready() {
   return 1
 }
 
+PROVIDER="${PROVIDER:-gemini}"
+FALLBACK_ARGS=""
+if [[ -n "${FALLBACK_PROVIDER:-}" ]]; then
+  FALLBACK_ARGS="--fallback-provider $FALLBACK_PROVIDER"
+fi
+
 run_task() {
   local idx="$1" name="$2" prompt="$3" extra_flags="$4"
   echo
   echo "--- Task $idx/5: $name ---"
   # shellcheck disable=SC2086
   "$BIN" run "$prompt" \
-    --provider groq \
+    --provider "$PROVIDER" \
+    $FALLBACK_ARGS \
     --display "$DISP" \
     --preset balanced \
     --max-steps 6 \
     --audit-dir "$TMP/audit" \
     $extra_flags || true
-  sleep 12
+  sleep 2
 }
 
 # 1. Notes app
@@ -126,4 +133,4 @@ else
 fi
 
 echo
-echo "=== Phase 1a X11 + Groq Eval Summary: $PASS / $TOTAL passed ==="
+echo "=== Phase 1a X11 ($PROVIDER) Eval Summary: $PASS / $TOTAL passed ==="

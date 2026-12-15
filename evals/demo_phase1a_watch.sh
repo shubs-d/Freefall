@@ -46,8 +46,16 @@ for _ in $(seq 1 60); do
 done
 sleep 0.2
 
+PROVIDER="${PROVIDER:-gemini}"
+FALLBACK_ARGS=""
+if [[ -n "${FALLBACK_PROVIDER:-}" ]]; then
+  FALLBACK_ARGS="--fallback-provider $FALLBACK_PROVIDER"
+fi
+
+# shellcheck disable=SC2086
 "$BIN" run "$PROMPT" \
-  --provider groq \
+  --provider "$PROVIDER" \
+  $FALLBACK_ARGS \
   --display "$DISP" \
   --preset balanced \
   --max-steps 8

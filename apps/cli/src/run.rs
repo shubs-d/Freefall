@@ -7,8 +7,8 @@ use freefall_core::{
     verify_chain,
 };
 use freefall_providers::{
-    AnthropicProvider, Capabilities, EgressClient, EgressPolicy, FakeProvider, Fixture,
-    GeminiProvider, OpenAiCompatProvider, Provider,
+    AnthropicProvider, Capabilities, EgressClient, EgressPolicy, FakeProvider, FallbackProvider,
+    Fixture, GeminiProvider, OpenAiCompatProvider, Provider,
 };
 use freefall_types::{ActuationGate, EventKind, Outcome, SessionId, TaskId};
 use std::io::Write;
@@ -23,6 +23,8 @@ pub struct RunArgs {
     pub prompt: String,
     pub provider: Option<ProviderArg>,
     pub model: Option<String>,
+    pub fallback_provider: Option<ProviderArg>,
+    pub fallback_model: Option<String>,
     pub base_url: Option<String>,
     pub api_key_account: Option<String>,
     pub display: Option<String>,
@@ -60,49 +62,30 @@ pub enum RunError {
     Join,
 }
 
-fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bool), RunError> {
-    if let Some(ref p) = args.fixture {
-        let fake =
-            FakeProvider::from_fixture_file(p).map_err(|e| RunError::Fixture(e.to_string()))?;
-        return Ok((Box::new(fake), true));
-    }
-
-    let kind = match args.provider {
-        Some(k) => k,
-        None => {
-            // Default to deterministic fake dry-run if no live provider was requested.
-            let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
-                .map_err(|e| RunError::Fixture(e.to_string()))?;
-            return Ok((Box::new(FakeProvider::from_fixture(fix)), true));
-        }
-    };
-
+fn build_single_provider(
+    kind: ProviderArg,
+    model_override: Option<&str>,
+    base_url_override: Option<&str>,
+    account_override: Option<&str>,
+    cfg: &Config,
+) -> Result<Arc<dyn Provider>, RunError> {
     match kind {
         ProviderArg::Fake => {
             let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
                 .map_err(|e| RunError::Fixture(e.to_string()))?;
-            Ok((Box::new(FakeProvider::from_fixture(fix)), args.dry_run))
+            Ok(Arc::new(FakeProvider::from_fixture(fix)))
         }
         ProviderArg::Groq => {
-            let model = args
-                .model
-                .clone()
-                .unwrap_or_else(|| "qwen/qwen3.8-27b".into());
-            let base_str = args
-                .base_url
-                .clone()
-                .unwrap_or_else(|| "https://api.groq.com/openai/v1".into());
-            let base_url =
-                Url::parse(&base_str).map_err(|e| RunError::Url(base_str, e.to_string()))?;
-            let account = args
-                .api_key_account
-                .clone()
-                .unwrap_or_else(|| "groq".into());
-            let key = OsKeychain.get(&account)?;
+            let model = model_override.unwrap_or("qwen/qwen3.8-27b").to_owned();
+            let base_str = base_url_override.unwrap_or("https://api.groq.com/openai/v1");
+            let base_url = Url::parse(base_str)
+                .map_err(|e| RunError::Url(base_str.to_owned(), e.to_string()))?;
+            let account = account_override.unwrap_or("groq");
+            let key = OsKeychain.get(account)?;
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
             let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
-            let prov = if args.base_url.is_none() {
+            let prov = if base_url_override.is_none() {
                 OpenAiCompatProvider::groq(model, key, egress)?
             } else {
                 OpenAiCompatProvider::new(
@@ -121,20 +104,18 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bo
                     egress,
                 )
             };
-            Ok((Box::new(prov), args.dry_run))
+            Ok(Arc::new(prov))
         }
         ProviderArg::OpenaiCompat => {
-            let model = args
-                .model
-                .clone()
+            let model = model_override
+                .map(ToOwned::to_owned)
                 .unwrap_or_else(|| cfg.provider.model.clone());
-            let base_url = match &args.base_url {
-                Some(s) => Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?,
+            let base_url = match base_url_override {
+                Some(s) => Url::parse(s).map_err(|e| RunError::Url(s.to_owned(), e.to_string()))?,
                 None => cfg.provider.base_url.clone(),
             };
-            let account = args
-                .api_key_account
-                .clone()
+            let account = account_override
+                .map(ToOwned::to_owned)
                 .or_else(|| cfg.provider.api_key_account.clone());
             let key = match account {
                 Some(acc) => Some(OsKeychain.get(&acc)?),
@@ -143,7 +124,7 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bo
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
             let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
-            let prov = OpenAiCompatProvider::new(
+            Ok(Arc::new(OpenAiCompatProvider::new(
                 "openai-compat",
                 base_url,
                 model,
@@ -157,25 +138,20 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bo
                     ..Capabilities::default()
                 },
                 egress,
-            );
-            Ok((Box::new(prov), args.dry_run))
+            )))
         }
         ProviderArg::Anthropic => {
-            let model = args
-                .model
-                .clone()
-                .unwrap_or_else(|| "claude-sonnet-4-20250514".into());
-            let base_url = match &args.base_url {
+            let model = model_override
+                .unwrap_or("claude-sonnet-4-20250514")
+                .to_owned();
+            let base_url = match base_url_override {
                 Some(s) => {
-                    Some(Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?)
+                    Some(Url::parse(s).map_err(|e| RunError::Url(s.to_owned(), e.to_string()))?)
                 }
                 None => None,
             };
-            let account = args
-                .api_key_account
-                .clone()
-                .unwrap_or_else(|| "anthropic".into());
-            let key = OsKeychain.get(&account)?;
+            let account = account_override.unwrap_or("anthropic");
+            let key = OsKeychain.get(account)?;
             let mut origins = cfg.allowed_egress_origins();
             let origin = base_url.as_ref().map(Url::origin).unwrap_or_else(|| {
                 Url::parse("https://api.anthropic.com")
@@ -188,24 +164,18 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bo
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
             }
-            Ok((Box::new(prov), args.dry_run))
+            Ok(Arc::new(prov))
         }
         ProviderArg::Gemini => {
-            let model = args
-                .model
-                .clone()
-                .unwrap_or_else(|| "gemini-2.5-flash".into());
-            let base_url = match &args.base_url {
+            let model = model_override.unwrap_or("gemini-3.5-flash-lite").to_owned();
+            let base_url = match base_url_override {
                 Some(s) => {
-                    Some(Url::parse(s).map_err(|e| RunError::Url(s.clone(), e.to_string()))?)
+                    Some(Url::parse(s).map_err(|e| RunError::Url(s.to_owned(), e.to_string()))?)
                 }
                 None => None,
             };
-            let account = args
-                .api_key_account
-                .clone()
-                .unwrap_or_else(|| "gemini".into());
-            let key = OsKeychain.get(&account)?;
+            let account = account_override.unwrap_or("gemini");
+            let key = OsKeychain.get(account)?;
             let mut origins = cfg.allowed_egress_origins();
             let origin = base_url.as_ref().map(Url::origin).unwrap_or_else(|| {
                 Url::parse("https://generativelanguage.googleapis.com")
@@ -218,9 +188,43 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Box<dyn Provider>, bo
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
             }
-            Ok((Box::new(prov), args.dry_run))
+            Ok(Arc::new(prov))
         }
     }
+}
+
+fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Arc<dyn Provider>, bool), RunError> {
+    if let Some(ref p) = args.fixture {
+        let fake =
+            FakeProvider::from_fixture_file(p).map_err(|e| RunError::Fixture(e.to_string()))?;
+        return Ok((Arc::new(fake), true));
+    }
+
+    let Some(kind) = args.provider else {
+        // Default to deterministic fake dry-run if no live provider was requested.
+        let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
+            .map_err(|e| RunError::Fixture(e.to_string()))?;
+        return Ok((Arc::new(FakeProvider::from_fixture(fix)), true));
+    };
+
+    let primary = build_single_provider(
+        kind,
+        args.model.as_deref(),
+        args.base_url.as_deref(),
+        args.api_key_account.as_deref(),
+        cfg,
+    )?;
+
+    let provider: Arc<dyn Provider> = match args.fallback_provider {
+        Some(fb_kind) => {
+            let fb =
+                build_single_provider(fb_kind, args.fallback_model.as_deref(), None, None, cfg)?;
+            Arc::new(FallbackProvider::new(primary, fb))
+        }
+        None => primary,
+    };
+
+    Ok((provider, args.dry_run))
 }
 
 pub async fn exec(args: RunArgs) -> Result<(), RunError> {

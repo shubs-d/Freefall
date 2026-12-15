@@ -19,16 +19,18 @@ Prerequisites: Rust `1.100.0` (managed via `rust-toolchain.toml`). For the live 
 # 1. Inspect your platform readiness, keychain, local Whisper models, and local runtimes
 cargo run -p freefall-cli -- doctor
 
-# 2. Store an API key in the OS keychain (never written to config files)
-printf '%s' 'YOUR_KEY' | cargo run -p freefall-cli -- key set groq
+# 2. Store API keys in the OS keychain (never written to config files)
+printf '%s' 'YOUR_GROQ_KEY' | cargo run -p freefall-cli -- key set groq
+printf '%s' 'YOUR_GEMINI_KEY' | cargo run -p freefall-cli -- key set gemini
 cargo run -p freefall-cli -- key status groq
+cargo run -p freefall-cli -- key status gemini
 
-# 3. Run a live Groq dry-run (streams SSE tool calls + verifies audit hash chain)
+# 3. Run a live dry-run (supports `--fallback-provider gemini` if primary fails/rate-limits)
 cargo run --release -p freefall-cli -- \
   run "Greet the user in 5 words using the say tool, then call done." \
-  --provider groq --dry-run
+  --provider groq --fallback-provider gemini --dry-run
 
-# 4. Watch Freefall drive an X11 app inside a visible Xephyr + picom window
+# 4. Watch Freefall drive an X11 app inside a visible Xephyr + picom window (uses Gemini by default; set PROVIDER=groq to override)
 ./evals/demo_phase1a_watch.sh
 
 # 5. Or run the deterministic offline Phase 0 fixture
