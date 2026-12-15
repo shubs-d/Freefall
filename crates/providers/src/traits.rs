@@ -31,9 +31,24 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ContentPart {
-    Text { text: String },
-    ImageBase64 { media_type: String, data: String },
-    ToolResult { call_id: String, content: String },
+    Text {
+        text: String,
+    },
+    ImageBase64 {
+        media_type: String,
+        data: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    ToolResult {
+        call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        content: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
