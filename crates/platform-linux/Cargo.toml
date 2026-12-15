@@ -1,0 +1,28 @@
+[package]
+name = "freefall-platform-linux"
+description = "Linux platform backend for Freefall (X11 capture, XTest input, XInput2 takeover, XShape overlay)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+freefall-capture.workspace = true
+freefall-core.workspace = true
+freefall-input.workspace = true
+freefall-overlay.workspace = true
+freefall-policy.workspace = true
+freefall-types.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
