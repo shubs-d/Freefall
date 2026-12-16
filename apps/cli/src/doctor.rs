@@ -277,7 +277,22 @@ async fn run_calibration(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let paths = AppPaths::detect()?;
     let cfg = Config::load_or_default(&paths.config_file())?;
-    let prov = build_single_provider(kind, model_override, None, None, None, &cfg)?;
+    let effective_model = model_override.unwrap_or(cfg.provider.model.as_str());
+    let matched_profile = load_profiles_from_dir(Path::new("profiles"))
+        .or_else(|_| load_profiles_from_dir(Path::new("../../profiles")))
+        .ok()
+        .and_then(|list| {
+            list.into_iter()
+                .find(|p| p.model == effective_model || p.id == effective_model)
+        });
+    let prov = build_single_provider(
+        kind,
+        model_override,
+        None,
+        None,
+        matched_profile.as_ref(),
+        &cfg,
+    )?;
 
     let targets = [
         ((160u32, 120u32), "top-left"),

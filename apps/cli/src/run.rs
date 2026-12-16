@@ -324,7 +324,11 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     let cfg = Config::load_or_default(&paths.config_file())?;
     let audit_dir = args.audit_dir.clone().unwrap_or_else(|| paths.audit_dir());
 
-    let profile = find_matching_profile(args.provider, args.model.as_deref());
+    let model_hint = args.model.as_deref().or_else(|| {
+        matches!(args.provider, Some(ProviderArg::OpenaiCompat))
+            .then_some(cfg.provider.model.as_str())
+    });
+    let profile = find_matching_profile(args.provider, model_hint);
     let (provider, force_dry) = build_provider(&args, profile.as_ref(), &cfg)?;
 
     let web_egress = if cfg.egress.allow_web_tools {

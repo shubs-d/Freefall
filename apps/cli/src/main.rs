@@ -81,8 +81,8 @@ enum Command {
     },
     /// Control your desktop live with your voice (VAD + local Whisper or Groq Whisper + R3 speculation).
     Voice {
-        /// Model provider adapter for desktop reasoning/actuation.
-        #[arg(long, value_enum, default_value_t = ProviderArg::Gemini)]
+        /// Model provider adapter for desktop reasoning/actuation (defaults to `openai-compat` / local Ollama).
+        #[arg(long, value_enum, default_value_t = ProviderArg::OpenaiCompat)]
         provider: ProviderArg,
         /// Optional model ID override.
         #[arg(long)]

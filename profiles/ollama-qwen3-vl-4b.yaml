@@ -1,0 +1,26 @@
+id: ollama-qwen3-vl-4b
+provider: openai_compat
+model: qwen3-vl:4b
+default_base_url: http://127.0.0.1:11434/v1
+recommended_preset: fast
+max_long_edge: 960
+target_fps: 6
+capabilities:
+  vision: true
+  tool_calling: true
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 2
+  prompt_caching: false
+  json_schema: true
+  coord_convention:
+    kind: normalized_xy
+    scale: 1000
+pricing:
+  input_per_1m_usd: 0.0
+  output_per_1m_usd: 0.0
+  cached_input_per_1m_usd: 0.0
+quirks:
+  - "Fits 100% inside 6 GB VRAM (e.g. RTX 3050 6GB) with 960px max_long_edge."
+  - "100% local Ollama inference; zero screen frames leave the machine."

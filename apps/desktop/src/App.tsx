@@ -30,9 +30,9 @@ export function App(): React.ReactElement {
   // Command bar controls
   const [prompt, setPrompt] = useState("");
   const [steering, setSteering] = useState("");
-  const [provider, setProvider] = useState("gemini");
+  const [provider, setProvider] = useState("openai_compat");
   const [modelOverride, setModelOverride] = useState("");
-  const [preset, setPreset] = useState<"careful" | "balanced" | "fast">("balanced");
+  const [preset, setPreset] = useState<"careful" | "balanced" | "fast">("fast");
   const [guideMode, setGuideMode] = useState(false);
   const [dryRun, setDryRun] = useState(false);
 
@@ -67,6 +67,22 @@ export function App(): React.ReactElement {
       setDoctor(d);
       setCfg(c);
       setPreset(c.preset);
+      if (
+        c.provider_name.toLowerCase().includes("ollama") ||
+        c.base_url.includes("127.0.0.1") ||
+        c.base_url.includes("localhost")
+      ) {
+        setProvider("openai_compat");
+      } else if (c.provider_name.toLowerCase().includes("groq")) {
+        setProvider("groq");
+      } else if (c.provider_name.toLowerCase().includes("anthropic")) {
+        setProvider("anthropic");
+      } else if (c.provider_name.toLowerCase().includes("gemini")) {
+        setProvider("gemini");
+      }
+      if (c.model) {
+        setModelOverride(c.model);
+      }
       setAllowAppsText(c.allow_apps.join(", "));
       setDenyAppsText(c.deny_apps.join(", "));
       setRedactText(
