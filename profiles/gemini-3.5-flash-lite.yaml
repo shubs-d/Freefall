@@ -1,0 +1,25 @@
+id: gemini-3.5-flash-lite
+provider: gemini
+model: gemini-3.5-flash-lite
+recommended_preset: fast
+max_long_edge: 1024
+target_fps: 10
+capabilities:
+  vision: true
+  tool_calling: true
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 4
+  prompt_caching: true
+  json_schema: true
+  coord_convention:
+    kind: normalized_xy
+    scale: 1000
+pricing:
+  input_per_1m_usd: 0.10
+  output_per_1m_usd: 0.40
+  cached_input_per_1m_usd: 0.025
+quirks:
+  - Emits 0..1000 normalized (x, y) coordinates regardless of downscaled image resolution.
+  - Echoed multi-turn functionCall parts require thoughtSignature field.

@@ -1,0 +1,24 @@
+id: anthropic-claude-sonnet-4
+provider: anthropic
+model: claude-sonnet-4-20250514
+default_base_url: https://api.anthropic.com
+recommended_preset: careful
+max_long_edge: 1280
+target_fps: 6
+capabilities:
+  vision: true
+  tool_calling: true
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 4
+  prompt_caching: true
+  json_schema: false
+  coord_convention:
+    kind: image_pixels
+pricing:
+  input_per_1m_usd: 3.00
+  output_per_1m_usd: 15.00
+  cached_input_per_1m_usd: 0.30
+quirks:
+  - Best grounding precision at 1280px max_long_edge (<= 1.15 MP avoids server-side downscaling).

@@ -21,6 +21,17 @@ pub trait InputBackend: Send + std::fmt::Debug {
     fn scroll(&mut self, delta_x: i32, delta_y: i32) -> Result<(), InputError>;
     fn key_combo(&mut self, combo: &str) -> Result<(), InputError>;
     fn type_text_char(&mut self, ch: char) -> Result<(), InputError>;
+
+    /// Paste long (> 48 chars) or non-ASCII text via clipboard and restore the user's
+    /// previous clipboard contents (Section 4.4). Returns `Ok(true)` if handled via
+    /// clipboard paste, or `Ok(false)` to fall back to character-by-character typing.
+    fn paste_text_preserving_clipboard(
+        &mut self,
+        _text: &str,
+        _in_terminal: bool,
+    ) -> Result<bool, InputError> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,13 +142,22 @@ impl<B: InputBackend> HumanActuator<B> {
                 self.backend.scroll(*delta_x, *delta_y)?;
             }
             ProposedAction::TypeText { text } => {
-                for ch in text.chars() {
-                    {
-                        let _p = gate.permit(epoch)?;
-                        self.backend.type_text_char(ch)?;
-                    }
-                    if !self.motion.key_interval.is_zero() {
-                        tokio::time::sleep(self.motion.key_interval).await;
+                let needs_paste = text.chars().count() > 48 || !text.is_ascii();
+                let pasted = if needs_paste {
+                    let _p = gate.permit(epoch)?;
+                    self.backend.paste_text_preserving_clipboard(text, false)?
+                } else {
+                    false
+                };
+                if !pasted {
+                    for ch in text.chars() {
+                        {
+                            let _p = gate.permit(epoch)?;
+                            self.backend.type_text_char(ch)?;
+                        }
+                        if !self.motion.key_interval.is_zero() {
+                            tokio::time::sleep(self.motion.key_interval).await;
+                        }
                     }
                 }
             }
@@ -148,7 +168,13 @@ impl<B: InputBackend> HumanActuator<B> {
             ProposedAction::Wait { ms } => {
                 tokio::time::sleep(Duration::from_millis(*ms)).await;
             }
-            ProposedAction::Annotate { .. }
+            ProposedAction::Zoom { .. }
+            | ProposedAction::ReadScreen
+            | ProposedAction::OpenApp { .. }
+            | ProposedAction::FocusWindow { .. }
+            | ProposedAction::RememberAppNote { .. }
+            | ProposedAction::WebFetch { .. }
+            | ProposedAction::Annotate { .. }
             | ProposedAction::Say { .. }
             | ProposedAction::AskUser { .. }
             | ProposedAction::Done { .. }
@@ -257,6 +283,7 @@ mod tests {
             button: MouseButton::Left,
             clicks: 1,
             target_label: None,
+            element_id: None,
         });
         let mut trail = Vec::new();
         act.execute(&auth, &gate, |x, y| trail.push((x, y)))

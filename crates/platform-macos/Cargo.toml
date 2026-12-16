@@ -1,0 +1,19 @@
+[package]
+name = "freefall-platform-macos"
+description = "macOS platform trait adapter skeleton for Freefall (deferred behind platform traits; TCC ScreenCaptureKit/CGEvent/AXUIElement)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+freefall-capture.workspace = true
+freefall-input.workspace = true
+freefall-overlay.workspace = true
+freefall-policy.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

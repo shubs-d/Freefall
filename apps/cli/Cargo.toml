@@ -8,11 +8,16 @@ repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[lib]
+name = "freefall_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "freefall"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
 freefall-capture.workspace = true
 freefall-core.workspace = true
@@ -21,8 +26,12 @@ freefall-overlay.workspace = true
 freefall-policy.workspace = true
 freefall-providers.workspace = true
 freefall-types.workspace = true
+freefall-voice.workspace = true
 futures.workspace = true
+image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
@@ -32,6 +41,12 @@ url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freefall-platform-linux.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+freefall-platform-windows.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+freefall-platform-macos.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

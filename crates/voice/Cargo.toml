@@ -1,0 +1,28 @@
+[package]
+name = "freefall-voice"
+description = "Cross-platform microphone capture, VAD, local/cloud Whisper STT, speculative intent prefetch, and TTS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+cpal.workspace = true
+freefall-core.workspace = true
+freefall-policy.workspace = true
+freefall-providers.workspace = true
+freefall-types.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

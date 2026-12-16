@@ -143,6 +143,7 @@ root.mainloop()
             button: MouseButton::Left,
             clicks: 1,
             target_label: None,
+            element_id: None,
         },
         &ctx,
     ) else {
@@ -173,6 +174,7 @@ root.mainloop()
             button: MouseButton::Left,
             clicks: 1,
             target_label: Some("Save".into()),
+            element_id: None,
         },
         &ctx,
     ) else {

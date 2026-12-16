@@ -1,0 +1,26 @@
+id: local-ui-tars-1.5-7b
+provider: openai_compat
+model: ByteDance-Seed/UI-TARS-1.5-7B
+default_base_url: http://127.0.0.1:8000/v1
+recommended_preset: careful
+max_long_edge: 1280
+target_fps: 5
+capabilities:
+  vision: true
+  tool_calling: false
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 2
+  prompt_caching: true
+  json_schema: true
+  coord_convention:
+    kind: normalized_xy
+    scale: 1000
+pricing:
+  input_per_1m_usd: 0.0
+  output_per_1m_usd: 0.0
+  cached_input_per_1m_usd: 0.0
+quirks:
+  - "Dedicated open-weight GUI-grounding model served via vLLM or llama.cpp OpenAI-compatible server on localhost."
+  - "Emits 0..1000 normalized coordinates; wrapped via JsonToolFallbackProvider."

@@ -143,12 +143,33 @@ impl Default for AuditConfig {
     }
 }
 
-/// Local STT settings.
+/// Local STT & TTS settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConfig {
     pub whisper_model_path: Option<PathBuf>,
     pub language: Option<String>,
+    pub tts_enabled: bool,
+    pub tts_binary: Option<PathBuf>,
+}
+
+/// Redaction rectangle in capture pixels (`x, y, w, h`) scrubbed before encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactionRectConfig {
+    pub x: i64,
+    pub y: i64,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Safety, allow/deny lists, redaction regions, and first-run privacy disclosure state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SafetyConfig {
+    pub first_run_acknowledged: bool,
+    pub allow_apps: Vec<String>,
+    pub deny_apps: Vec<String>,
+    pub redact_rects: Vec<RedactionRectConfig>,
 }
 
 /// Top-level Freefall configuration.
@@ -161,6 +182,7 @@ pub struct Config {
     pub budget: BudgetConfig,
     pub audit: AuditConfig,
     pub voice: VoiceConfig,
+    pub safety: SafetyConfig,
 }
 
 impl Config {

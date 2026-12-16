@@ -259,10 +259,68 @@ impl InputBackend for X11Input {
     }
 
     fn type_text_char(&mut self, ch: char) -> Result<(), InputError> {
-        let sym = char_to_keysym(ch).ok_or_else(|| {
-            InputError::Backend(format!("unsupported char '{ch}' in Phase 1a X11 typing"))
+        if let Some(sym) = char_to_keysym(ch)
+            && let Ok((kc, shift)) = self.lookup_keysym(sym)
+        {
+            return self.tap_keycode(kc, shift);
+        }
+        let s = ch.to_string();
+        if self.paste_text_preserving_clipboard(&s, false)? {
+            return Ok(());
+        }
+        Err(InputError::Backend(format!(
+            "unsupported char '{ch}' in X11 typing (install xclip for Unicode clipboard fallback)"
+        )))
+    }
+
+    fn paste_text_preserving_clipboard(
+        &mut self,
+        text: &str,
+        in_terminal: bool,
+    ) -> Result<bool, InputError> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let prev = Command::new("xclip")
+            .args(["-selection", "clipboard", "-o"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout);
+
+        let Ok(mut copy) = Command::new("xclip")
+            .args(["-selection", "clipboard", "-i"])
+            .stdin(Stdio::piped())
+            .spawn()
+        else {
+            return Ok(false);
+        };
+        if let Some(mut stdin) = copy.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        if !copy.wait().is_ok_and(|s| s.success()) {
+            return Ok(false);
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        self.key_combo(if in_terminal {
+            "Ctrl+Shift+v"
+        } else {
+            "Ctrl+v"
         })?;
-        let (kc, shift) = self.lookup_keysym(sym)?;
-        self.tap_keycode(kc, shift)
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        if let Some(old_bytes) = prev
+            && let Ok(mut restore) = Command::new("xclip")
+                .args(["-selection", "clipboard", "-i"])
+                .stdin(Stdio::piped())
+                .spawn()
+        {
+            if let Some(mut stdin) = restore.stdin.take() {
+                let _ = stdin.write_all(&old_bytes);
+            }
+            let _ = restore.wait();
+        }
+        Ok(true)
     }
 }

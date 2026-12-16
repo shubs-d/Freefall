@@ -1,22 +1,35 @@
-//! `freefall run`: wires config, keychain, egress policy, provider, platform backend, and audit log.
+//! `freefall run`: wires config, keychain, egress policy, YAML model profiles,
+//! provider adapters, Wayland/X11/Windows platform backends, sandbox Xvfb, and audit log.
 
 use crate::ProviderArg;
 use crate::agent::{self, AgentOptions, RuntimeCtx, StepTiming};
+use clap::ValueEnum;
 use freefall_core::{
-    AppPaths, AuditWriter, BusRecvError, Config, EventBus, KeyStore, OsKeychain, Preset,
-    verify_chain,
+    AppNotesStore, AppPaths, AuditWriter, BusRecvError, Config, EventBus, KeyStore, ModelProfile,
+    OsKeychain, Preset, load_profiles_from_dir, verify_chain,
 };
+use freefall_policy::PolicyRules;
 use freefall_providers::{
     AnthropicProvider, Capabilities, EgressClient, EgressPolicy, FakeProvider, FallbackProvider,
-    Fixture, GeminiProvider, OpenAiCompatProvider, Provider,
+    Fixture, GeminiProvider, JsonToolFallbackProvider, OpenAiCompatProvider, Provider,
 };
+use freefall_types::geometry::Rect;
 use freefall_types::{ActuationGate, EventKind, Outcome, SessionId, TaskId};
+use freefall_voice::TtsNarrator;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use url::Url;
 
 const BUILTIN_DEMO_FIXTURE: &str = include_str!("../../../evals/fixtures/phase0_demo.json");
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum BackendArg {
+    #[default]
+    Auto,
+    Wayland,
+    X11,
+}
 
 #[derive(Debug)]
 pub struct RunArgs {
@@ -27,13 +40,18 @@ pub struct RunArgs {
     pub fallback_model: Option<String>,
     pub base_url: Option<String>,
     pub api_key_account: Option<String>,
+    pub backend: BackendArg,
     pub display: Option<String>,
     pub dry_run: bool,
+    pub guide: bool,
+    pub sandbox_xvfb: bool,
+    pub tts: bool,
     pub max_steps: u32,
     pub preset: Option<Preset>,
     pub auto_approve_sensitive: bool,
     pub fixture: Option<PathBuf>,
     pub audit_dir: Option<PathBuf>,
+    pub external_bus: Option<(SessionId, Arc<EventBus>)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,21 +80,37 @@ pub enum RunError {
     Join,
 }
 
-fn build_single_provider(
+pub fn build_single_provider(
     kind: ProviderArg,
     model_override: Option<&str>,
     base_url_override: Option<&str>,
     account_override: Option<&str>,
+    profile: Option<&ModelProfile>,
     cfg: &Config,
 ) -> Result<Arc<dyn Provider>, RunError> {
-    match kind {
+    let profile_caps = profile.map(|p| Capabilities {
+        vision: p.capabilities.vision,
+        tool_calling: p.capabilities.tool_calling,
+        streaming: p.capabilities.streaming,
+        native_audio: p.capabilities.native_audio,
+        native_video: p.capabilities.native_video,
+        max_images: u32::from(p.capabilities.max_images),
+        prompt_caching: p.capabilities.prompt_caching,
+        json_schema: p.capabilities.json_schema,
+        coord_convention: p.capabilities.coord_convention.into(),
+    });
+
+    let raw_prov: Arc<dyn Provider> = match kind {
         ProviderArg::Fake => {
             let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
                 .map_err(|e| RunError::Fixture(e.to_string()))?;
-            Ok(Arc::new(FakeProvider::from_fixture(fix)))
+            Arc::new(FakeProvider::from_fixture(fix))
         }
         ProviderArg::Groq => {
-            let model = model_override.unwrap_or("qwen/qwen3.8-27b").to_owned();
+            let model = model_override
+                .or_else(|| profile.map(|p| p.model.as_str()))
+                .unwrap_or("qwen/qwen3.8-27b")
+                .to_owned();
             let base_str = base_url_override.unwrap_or("https://api.groq.com/openai/v1");
             let base_url = Url::parse(base_str)
                 .map_err(|e| RunError::Url(base_str.to_owned(), e.to_string()))?;
@@ -85,7 +119,7 @@ fn build_single_provider(
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
             let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
-            let prov = if base_url_override.is_none() {
+            let prov = if base_url_override.is_none() && profile_caps.is_none() {
                 OpenAiCompatProvider::groq(model, key, egress)?
             } else {
                 OpenAiCompatProvider::new(
@@ -93,26 +127,29 @@ fn build_single_provider(
                     base_url,
                     model,
                     Some(key),
-                    Capabilities {
+                    profile_caps.unwrap_or(Capabilities {
                         vision: true,
                         tool_calling: true,
                         streaming: true,
                         max_images: 4,
                         json_schema: true,
                         ..Capabilities::default()
-                    },
+                    }),
                     egress,
                 )
             };
-            Ok(Arc::new(prov))
+            Arc::new(prov)
         }
         ProviderArg::OpenaiCompat => {
             let model = model_override
                 .map(ToOwned::to_owned)
+                .or_else(|| profile.map(|p| p.model.clone()))
                 .unwrap_or_else(|| cfg.provider.model.clone());
             let base_url = match base_url_override {
                 Some(s) => Url::parse(s).map_err(|e| RunError::Url(s.to_owned(), e.to_string()))?,
-                None => cfg.provider.base_url.clone(),
+                None => profile
+                    .and_then(|p| p.default_base_url.clone())
+                    .unwrap_or_else(|| cfg.provider.base_url.clone()),
             };
             let account = account_override
                 .map(ToOwned::to_owned)
@@ -124,24 +161,25 @@ fn build_single_provider(
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
             let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
-            Ok(Arc::new(OpenAiCompatProvider::new(
+            Arc::new(OpenAiCompatProvider::new(
                 "openai-compat",
                 base_url,
                 model,
                 key,
-                Capabilities {
+                profile_caps.unwrap_or(Capabilities {
                     vision: true,
                     tool_calling: true,
                     streaming: true,
                     max_images: 4,
                     json_schema: true,
                     ..Capabilities::default()
-                },
+                }),
                 egress,
-            )))
+            ))
         }
         ProviderArg::Anthropic => {
             let model = model_override
+                .or_else(|| profile.map(|p| p.model.as_str()))
                 .unwrap_or("claude-sonnet-4-20250514")
                 .to_owned();
             let base_url = match base_url_override {
@@ -164,10 +202,13 @@ fn build_single_provider(
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
             }
-            Ok(Arc::new(prov))
+            Arc::new(prov)
         }
         ProviderArg::Gemini => {
-            let model = model_override.unwrap_or("gemini-3.5-flash-lite").to_owned();
+            let model = model_override
+                .or_else(|| profile.map(|p| p.model.as_str()))
+                .unwrap_or("gemini-3.5-flash-lite")
+                .to_owned();
             let base_url = match base_url_override {
                 Some(s) => {
                     Some(Url::parse(s).map_err(|e| RunError::Url(s.to_owned(), e.to_string()))?)
@@ -188,12 +229,54 @@ fn build_single_provider(
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
             }
-            Ok(Arc::new(prov))
+            Arc::new(prov)
         }
+    };
+
+    // Wrap in JSON-schema tool fallback if the model profile reports `tool_calling: false`.
+    if !raw_prov.capabilities().tool_calling {
+        Ok(Arc::new(JsonToolFallbackProvider::new(raw_prov)))
+    } else {
+        Ok(raw_prov)
     }
 }
 
-fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Arc<dyn Provider>, bool), RunError> {
+fn find_matching_profile(
+    kind: Option<ProviderArg>,
+    model_hint: Option<&str>,
+) -> Option<ModelProfile> {
+    let candidates = [Path::new("profiles"), Path::new("../../profiles")];
+    for dir in candidates {
+        if let Ok(profiles) = load_profiles_from_dir(dir)
+            && !profiles.is_empty()
+        {
+            if let Some(m) = model_hint
+                && let Some(found) = profiles.iter().find(|p| p.model == m || p.id == m)
+            {
+                return Some(found.clone());
+            }
+            if let Some(k) = kind {
+                let prov_str = match k {
+                    ProviderArg::Fake => return None,
+                    ProviderArg::Groq => "groq",
+                    ProviderArg::OpenaiCompat => "openai_compat",
+                    ProviderArg::Anthropic => "anthropic",
+                    ProviderArg::Gemini => "gemini",
+                };
+                if let Some(found) = profiles.into_iter().find(|p| p.provider == prov_str) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_provider(
+    args: &RunArgs,
+    profile: Option<&ModelProfile>,
+    cfg: &Config,
+) -> Result<(Arc<dyn Provider>, bool), RunError> {
     if let Some(ref p) = args.fixture {
         let fake =
             FakeProvider::from_fixture_file(p).map_err(|e| RunError::Fixture(e.to_string()))?;
@@ -201,7 +284,6 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Arc<dyn Provider>, bo
     }
 
     let Some(kind) = args.provider else {
-        // Default to deterministic fake dry-run if no live provider was requested.
         let fix: Fixture = serde_json::from_str(BUILTIN_DEMO_FIXTURE)
             .map_err(|e| RunError::Fixture(e.to_string()))?;
         return Ok((Arc::new(FakeProvider::from_fixture(fix)), true));
@@ -212,13 +294,21 @@ fn build_provider(args: &RunArgs, cfg: &Config) -> Result<(Arc<dyn Provider>, bo
         args.model.as_deref(),
         args.base_url.as_deref(),
         args.api_key_account.as_deref(),
+        profile,
         cfg,
     )?;
 
     let provider: Arc<dyn Provider> = match args.fallback_provider {
         Some(fb_kind) => {
-            let fb =
-                build_single_provider(fb_kind, args.fallback_model.as_deref(), None, None, cfg)?;
+            let fb_prof = find_matching_profile(Some(fb_kind), args.fallback_model.as_deref());
+            let fb = build_single_provider(
+                fb_kind,
+                args.fallback_model.as_deref(),
+                None,
+                None,
+                fb_prof.as_ref(),
+                cfg,
+            )?;
             Arc::new(FallbackProvider::new(primary, fb))
         }
         None => primary,
@@ -232,18 +322,62 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     let cfg = Config::load_or_default(&paths.config_file())?;
     let audit_dir = args.audit_dir.clone().unwrap_or_else(|| paths.audit_dir());
 
-    let (provider, force_dry) = build_provider(&args, &cfg)?;
-    let opts = AgentOptions {
-        prompt: args.prompt.clone(),
-        preset: args.preset.unwrap_or(cfg.preset),
-        max_steps: args.max_steps,
-        dry_run: args.dry_run || force_dry,
-        auto_approve_sensitive: args.auto_approve_sensitive,
+    let profile = find_matching_profile(args.provider, args.model.as_deref());
+    let (provider, force_dry) = build_provider(&args, profile.as_ref(), &cfg)?;
+
+    let web_egress = if cfg.egress.allow_web_tools {
+        Some(EgressClient::new(EgressPolicy::new(
+            cfg.allowed_egress_origins(),
+            true,
+        ))?)
+    } else {
+        None
     };
 
-    let session = SessionId::new();
+    let redact_rects = cfg
+        .safety
+        .redact_rects
+        .iter()
+        .map(|r| Rect::new(r.x, r.y, r.w, r.h))
+        .collect();
+
+    let narrator = Arc::new(TtsNarrator::new(
+        args.tts || cfg.voice.tts_enabled,
+        cfg.voice.tts_binary.clone(),
+    ));
+
+    let preset = args
+        .preset
+        .or_else(|| profile.as_ref().map(|p| p.recommended_preset))
+        .unwrap_or(cfg.preset);
+
+    let opts = AgentOptions {
+        prompt: args.prompt.clone(),
+        preset,
+        max_steps: args.max_steps,
+        dry_run: args.dry_run || force_dry,
+        guide_mode: args.guide,
+        auto_approve_sensitive: args.auto_approve_sensitive,
+        policy_rules: PolicyRules {
+            guide_mode: args.guide,
+            allow_apps: cfg.safety.allow_apps.clone(),
+            deny_apps: cfg.safety.deny_apps.clone(),
+            allow_web_tools: cfg.egress.allow_web_tools,
+        },
+        budget: cfg.budget.clone(),
+        redact_rects,
+        protected_rects: Vec::new(),
+        notes_store: Some(AppNotesStore::new(paths.notes_dir())),
+        web_egress,
+        tts: Some(narrator),
+        profile,
+    };
+
+    let (session, bus, shared_bus_held) = match args.external_bus {
+        Some((sid, b)) => (sid, b, true),
+        None => (SessionId::new(), Arc::new(EventBus::new()), false),
+    };
     let task = TaskId::new();
-    let bus = Arc::new(EventBus::new());
     let gate = Arc::new(ActuationGate::new());
 
     let mut sub = bus.subscribe();
@@ -254,7 +388,12 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         loop {
             match sub.recv().await {
                 Ok(env) => {
-                    writer.append(&env)?;
+                    if env.session == session {
+                        writer.append(&env)?;
+                        if matches!(env.kind, EventKind::SessionEnded { .. }) {
+                            break;
+                        }
+                    }
                 }
                 Err(BusRecvError::Lagged(n)) => {
                     tracing::warn!(skipped = n, "audit subscriber lagged");
@@ -286,11 +425,39 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         gate: Arc::clone(&gate),
         session,
     };
+
+    // Optional isolated Xvfb sandbox display (`--sandbox-xvfb` on Linux).
+    let mut xvfb_guard = if args.sandbox_xvfb {
+        Some(spawn_xvfb_sandbox()?)
+    } else {
+        None
+    };
+    let effective_display = xvfb_guard
+        .as_ref()
+        .map(|g| g.display.as_str())
+        .or(args.display.as_deref());
+    let effective_backend = if xvfb_guard.is_some() {
+        BackendArg::X11
+    } else {
+        args.backend
+    };
+
     let (outcome, timings) = if opts.dry_run {
         agent::run_dry(provider.as_ref(), &opts, &rt).await?
     } else {
-        run_platform_live(provider.as_ref(), args.display.as_deref(), &opts, &rt).await?
+        run_platform_live(
+            provider.as_ref(),
+            effective_backend,
+            effective_display,
+            &opts,
+            &rt,
+        )
+        .await?
     };
+
+    if let Some(ref mut g) = xvfb_guard {
+        g.stop();
+    }
 
     bus.publish(
         session,
@@ -300,7 +467,9 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     );
 
     drop(rt);
-    drop(bus);
+    if !shared_bus_held {
+        drop(bus);
+    }
     let logged = audit_handle.await.map_err(|_| RunError::Join)??;
     let verified = verify_chain(&audit_path)?;
 
@@ -320,30 +489,84 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     Ok(())
 }
 
+struct XvfbSandboxGuard {
+    display: String,
+    child: std::process::Child,
+}
+
+impl XvfbSandboxGuard {
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for XvfbSandboxGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_xvfb_sandbox() -> Result<XvfbSandboxGuard, RunError> {
+    for num in 85..115u32 {
+        let lock = format!("/tmp/.X{num}-lock");
+        if Path::new(&lock).exists() {
+            continue;
+        }
+        let disp = format!(":{num}");
+        let child = std::process::Command::new("Xvfb")
+            .args([&disp, "-screen", "0", "1280x720x24", "-nolisten", "tcp"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| RunError::Platform(format!("failed to launch Xvfb sandbox: {e}")))?;
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        return Ok(XvfbSandboxGuard {
+            display: disp,
+            child,
+        });
+    }
+    Err(RunError::Platform(
+        "no free X11 display number (:85..:114) for Xvfb sandbox".into(),
+    ))
+}
+
 #[cfg(target_os = "linux")]
 async fn run_platform_live(
     provider: &dyn Provider,
+    backend_arg: BackendArg,
     display: Option<&str>,
     opts: &AgentOptions,
     rt: &RuntimeCtx,
 ) -> Result<(Outcome, Vec<StepTiming>), RunError> {
     use freefall_input::HumanActuator;
-    use freefall_platform_linux::x11::{X11Capture, X11Input, X11Overlay, X11TakeoverMonitor};
+    use freefall_platform_linux::{
+        LinuxBackendKind, LinuxCapture, LinuxInput, LinuxOverlay, LinuxTakeoverMonitor,
+    };
 
-    let capture = X11Capture::connect(display)
-        .map_err(|e| RunError::Platform(format!("X11 capture: {e}")))?;
-    let input =
-        X11Input::connect(display).map_err(|e| RunError::Platform(format!("X11 input: {e}")))?;
-    let mut overlay = X11Overlay::connect(display)
-        .map_err(|e| RunError::Platform(format!("X11 overlay: {e}")))?;
+    let kind = match backend_arg {
+        BackendArg::Auto => LinuxBackendKind::Auto,
+        BackendArg::Wayland => LinuxBackendKind::Wayland,
+        BackendArg::X11 => LinuxBackendKind::X11,
+    }
+    .resolve(display);
+
+    let capture = LinuxCapture::connect(kind, display)
+        .map_err(|e| RunError::Platform(format!("{kind:?} capture: {e}")))?;
+    let dims = capture.screen_dimensions().ok();
+    let input = LinuxInput::connect(kind, display, dims)
+        .map_err(|e| RunError::Platform(format!("{kind:?} input: {e}")))?;
+    let mut overlay = LinuxOverlay::connect(kind, display, dims)
+        .map_err(|e| RunError::Platform(format!("{kind:?} overlay: {e}")))?;
     if !overlay.is_active() {
         let _ = writeln!(
             std::io::stderr().lock(),
-            "note: no X11 compositor detected on target display; visual overlay disabled"
+            "note: {kind:?} transparent compositor/layer-shell unavailable; visual overlay disabled"
         );
     }
 
-    let monitor = X11TakeoverMonitor::start(
+    let monitor = LinuxTakeoverMonitor::start(
+        kind,
         display,
         Arc::clone(&rt.gate),
         Arc::clone(&rt.bus),
@@ -352,21 +575,49 @@ async fn run_platform_live(
     .map_err(RunError::Platform)?;
 
     let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset));
-
     let res = agent::run_live(provider, &capture, &mut actuator, &mut overlay, opts, rt).await;
     monitor.stop();
     Ok(res?)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+async fn run_platform_live(
+    provider: &dyn Provider,
+    _backend_arg: BackendArg,
+    _display: Option<&str>,
+    opts: &AgentOptions,
+    rt: &RuntimeCtx,
+) -> Result<(Outcome, Vec<StepTiming>), RunError> {
+    use freefall_input::HumanActuator;
+    use freefall_platform_windows::{
+        WinCapture, WinInput, WinOverlay, WinTakeoverMonitor, ensure_per_monitor_v2_dpi,
+    };
+
+    ensure_per_monitor_v2_dpi();
+    let capture =
+        WinCapture::connect().map_err(|e| RunError::Platform(format!("Win32 capture: {e}")))?;
+    let input = WinInput::connect().map_err(|e| RunError::Platform(format!("Win32 input: {e}")))?;
+    let mut overlay =
+        WinOverlay::connect().map_err(|e| RunError::Platform(format!("Win32 overlay: {e}")))?;
+    let monitor = WinTakeoverMonitor::start(Arc::clone(&rt.gate), Arc::clone(&rt.bus), rt.session)
+        .map_err(RunError::Platform)?;
+
+    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset));
+    let res = agent::run_live(provider, &capture, &mut actuator, &mut overlay, opts, rt).await;
+    monitor.stop();
+    Ok(res?)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 async fn run_platform_live(
     _provider: &dyn Provider,
+    _backend_arg: BackendArg,
     _display: Option<&str>,
     _opts: &AgentOptions,
     _rt: &RuntimeCtx,
 ) -> Result<(Outcome, Vec<StepTiming>), RunError> {
     Err(RunError::Platform(
-        "live desktop actuation is currently implemented for Linux X11 only; pass `--dry-run` on this OS (Windows lands in Phase 1b)"
+        "live desktop actuation is currently implemented for Linux (Wayland/X11) and Windows; pass `--dry-run` on macOS"
             .into(),
     ))
 }
@@ -390,21 +641,24 @@ fn print_summary(
     );
     let _ = writeln!(out, "outcome:  {outcome:?}");
     if !timings.is_empty() {
-        let _ = writeln!(out, "timings:");
+        let total_cost: f64 = timings.iter().map(|t| t.cost_usd).sum();
+        let _ = writeln!(out, "timings (est. cost=${total_cost:.5}):");
         for t in timings {
             let _ = writeln!(
                 out,
-                "  step {:<2} cap={}ms enc={}ms ttft={}ms model={}ms act={}ms settle={}ms total={}ms tokens=({}in/{}out)",
+                "  step {:<2} cap={}ms enc={}ms ttft={}ms 1st_act={}ms model={}ms act={}ms settle={}ms total={}ms tokens=({}in/{}out/{}cached)",
                 t.step,
                 t.capture_ms,
                 t.encode_ms,
                 t.ttft_ms,
+                t.first_action_ms,
                 t.model_ms,
                 t.actuate_ms,
                 t.settle_ms,
                 t.total_ms,
                 t.usage.input_tokens,
                 t.usage.output_tokens,
+                t.usage.cached_input_tokens,
             );
         }
     }

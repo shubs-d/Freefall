@@ -1,0 +1,25 @@
+id: ollama-qwen2.5-vl-7b
+provider: openai_compat
+model: qwen2.5vl:7b
+default_base_url: http://127.0.0.1:11434/v1
+recommended_preset: balanced
+max_long_edge: 1024
+target_fps: 4
+capabilities:
+  vision: true
+  tool_calling: false
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 2
+  prompt_caching: false
+  json_schema: true
+  coord_convention:
+    kind: image_pixels
+pricing:
+  input_per_1m_usd: 0.0
+  output_per_1m_usd: 0.0
+  cached_input_per_1m_usd: 0.0
+quirks:
+  - "Uses JsonToolFallbackProvider automatically (tool_calling=false) because Ollama vision models vary in native function-call support."
+  - "100% local inference; zero screen frames leave the machine."

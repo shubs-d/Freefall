@@ -20,6 +20,8 @@ pub enum ProposedAction {
         button: MouseButton,
         clicks: u8,
         target_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        element_id: Option<String>,
     },
     Move {
         x: f64,
@@ -47,12 +49,38 @@ pub enum ProposedAction {
     Wait {
         ms: u64,
     },
+    Zoom {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    ReadScreen,
+    OpenApp {
+        app: String,
+    },
+    FocusWindow {
+        target: String,
+    },
+    RememberAppNote {
+        app: String,
+        note: String,
+    },
+    WebFetch {
+        url: String,
+    },
     Annotate {
         kind: String,
         x: f64,
         y: f64,
         w: Option<f64>,
         h: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius: Option<f64>,
         label: Option<String>,
     },
     Say {
@@ -70,8 +98,7 @@ pub enum ProposedAction {
 }
 
 impl ProposedAction {
-    /// Short human-readable summary safe for logs/captions (never logs typed text verbatim
-    /// beyond a compact length, or masks long text).
+    /// Short human-readable summary safe for logs/captions (never logs typed text verbatim).
     pub fn summary(&self) -> String {
         match self {
             ProposedAction::Click {
@@ -80,36 +107,42 @@ impl ProposedAction {
                 button,
                 clicks,
                 target_label,
+                ..
             } => {
                 let lbl = target_label.as_deref().unwrap_or("");
                 if lbl.is_empty() {
-                    format!("{button:?} x{clicks} at ({:.0}, {:.0})", x, y)
+                    format!("{button:?} x{clicks} at ({x:.0}, {y:.0})")
                 } else {
-                    format!("{button:?} x{clicks} '{lbl}' at ({:.0}, {:.0})", x, y)
+                    format!("{button:?} x{clicks} '{lbl}' at ({x:.0}, {y:.0})")
                 }
             }
-            ProposedAction::Move { x, y } => format!("Move to ({:.0}, {:.0})", x, y),
+            ProposedAction::Move { x, y } => format!("Move to ({x:.0}, {y:.0})"),
             ProposedAction::Drag {
                 from_x,
                 from_y,
                 to_x,
                 to_y,
                 ..
-            } => format!(
-                "Drag ({:.0},{:.0}) -> ({:.0},{:.0})",
-                from_x, from_y, to_x, to_y
-            ),
+            } => format!("Drag ({from_x:.0},{from_y:.0}) -> ({to_x:.0},{to_y:.0})"),
             ProposedAction::Scroll {
                 x,
                 y,
                 delta_x,
                 delta_y,
-            } => format!("Scroll ({delta_x},{delta_y}) at ({:.0}, {:.0})", x, y),
+            } => format!("Scroll ({delta_x},{delta_y}) at ({x:.0}, {y:.0})"),
             ProposedAction::TypeText { text } => {
                 format!("Type {} char(s)", text.chars().count())
             }
             ProposedAction::PressKey { combo } => format!("Key '{combo}'"),
             ProposedAction::Wait { ms } => format!("Wait {ms} ms"),
+            ProposedAction::Zoom { x, y, w, h } => {
+                format!("Zoom ({x:.0},{y:.0} {w:.0}x{h:.0})")
+            }
+            ProposedAction::ReadScreen => "Read screen (a11y + OCR)".into(),
+            ProposedAction::OpenApp { app } => format!("Open app '{app}'"),
+            ProposedAction::FocusWindow { target } => format!("Focus window '{target}'"),
+            ProposedAction::RememberAppNote { app, .. } => format!("Save app note for '{app}'"),
+            ProposedAction::WebFetch { url } => format!("Web fetch '{url}'"),
             ProposedAction::Annotate { kind, label, .. } => {
                 format!("Annotate {kind}: {}", label.as_deref().unwrap_or(""))
             }
@@ -129,6 +162,7 @@ impl ProposedAction {
                 button,
                 clicks,
                 target_label,
+                element_id,
             } => {
                 let (nx, ny) = map_pt(x, y);
                 ProposedAction::Click {
@@ -137,6 +171,7 @@ impl ProposedAction {
                     button,
                     clicks,
                     target_label,
+                    element_id,
                 }
             }
             ProposedAction::Move { x, y } => {
@@ -174,12 +209,25 @@ impl ProposedAction {
                     delta_y,
                 }
             }
+            ProposedAction::Zoom { x, y, w, h } => {
+                let (nx, ny) = map_pt(x, y);
+                let (x2, y2) = map_pt(x + w, y + h);
+                ProposedAction::Zoom {
+                    x: nx,
+                    y: ny,
+                    w: (x2 - nx).abs().max(16.0),
+                    h: (y2 - ny).abs().max(16.0),
+                }
+            }
             ProposedAction::Annotate {
                 kind,
                 x,
                 y,
                 w,
                 h,
+                to_x,
+                to_y,
+                radius,
                 label,
             } => {
                 let (nx, ny) = map_pt(x, y);
@@ -190,12 +238,26 @@ impl ProposedAction {
                     }
                     other => other,
                 };
+                let (ntx, nty) = match (to_x, to_y) {
+                    (Some(tx), Some(ty)) => {
+                        let (mx, my) = map_pt(tx, ty);
+                        (Some(mx), Some(my))
+                    }
+                    other => other,
+                };
+                let nrad = radius.map(|r| {
+                    let (rx, _) = map_pt(x + r, y);
+                    (rx - nx).abs().max(6.0)
+                });
                 ProposedAction::Annotate {
                     kind,
                     x: nx,
                     y: ny,
                     w: nw,
                     h: nh,
+                    to_x: ntx,
+                    to_y: nty,
+                    radius: nrad,
                     label,
                 }
             }
@@ -268,12 +330,21 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
                 .and_then(Value::as_u64)
                 .unwrap_or(1)
                 .clamp(1, 3) as u8;
+            let target_label = opt_str(args, "target_label");
+            let element_id = opt_str(args, "element_id");
+            let (x, y) = match (opt_coord(args, "x")?, opt_coord(args, "y")?) {
+                (Some(xv), Some(yv)) => (xv, yv),
+                (None, None) if target_label.is_some() || element_id.is_some() => (0.0, 0.0),
+                (None, _) => return Err(ActionParseError::InvalidField("x")),
+                (_, None) => return Err(ActionParseError::InvalidField("y")),
+            };
             Ok(ProposedAction::Click {
-                x: req_coord(args, "x")?,
-                y: req_coord(args, "y")?,
+                x,
+                y,
                 button,
                 clicks,
-                target_label: opt_str(args, "target_label"),
+                target_label,
+                element_id,
             })
         }
         "double_click" => Ok(ProposedAction::Click {
@@ -282,6 +353,7 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
             button: MouseButton::Left,
             clicks: 2,
             target_label: opt_str(args, "target_label"),
+            element_id: opt_str(args, "element_id"),
         }),
         "right_click" => Ok(ProposedAction::Click {
             x: req_coord(args, "x")?,
@@ -289,8 +361,9 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
             button: MouseButton::Right,
             clicks: 1,
             target_label: opt_str(args, "target_label"),
+            element_id: opt_str(args, "element_id"),
         }),
-        "move_mouse" => Ok(ProposedAction::Move {
+        "move_mouse" | "move" => Ok(ProposedAction::Move {
             x: req_coord(args, "x")?,
             y: req_coord(args, "y")?,
         }),
@@ -302,8 +375,8 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
             target_label: opt_str(args, "target_label"),
         }),
         "scroll" => Ok(ProposedAction::Scroll {
-            x: req_coord(args, "x")?,
-            y: req_coord(args, "y")?,
+            x: opt_coord(args, "x")?.unwrap_or(500.0),
+            y: opt_coord(args, "y")?.unwrap_or(500.0),
             delta_x: args
                 .get("delta_x")
                 .and_then(Value::as_i64)
@@ -315,13 +388,13 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
                 .unwrap_or(-3)
                 .clamp(-20, 20) as i32,
         }),
-        "type_text" => Ok(ProposedAction::TypeText {
+        "type_text" | "type" => Ok(ProposedAction::TypeText {
             text: req_str(args, "text")?,
         }),
-        "press_key" => Ok(ProposedAction::PressKey {
+        "press_key" | "key" => Ok(ProposedAction::PressKey {
             combo: req_str(args, "combo")?,
         }),
-        "wait" => {
+        "wait" | "wait_for_change" => {
             let ms = args
                 .get("ms")
                 .and_then(Value::as_u64)
@@ -329,12 +402,38 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ProposedAction, Actio
                 .min(10_000);
             Ok(ProposedAction::Wait { ms })
         }
+        "zoom" => Ok(ProposedAction::Zoom {
+            x: req_coord(args, "x")?,
+            y: req_coord(args, "y")?,
+            w: opt_coord(args, "w")?.unwrap_or(320.0).max(16.0),
+            h: opt_coord(args, "h")?.unwrap_or(200.0).max(16.0),
+        }),
+        "read_screen" => Ok(ProposedAction::ReadScreen),
+        "open_app" => Ok(ProposedAction::OpenApp {
+            app: req_str(args, "app")?,
+        }),
+        "focus_window" => Ok(ProposedAction::FocusWindow {
+            target: req_str(args, "target")?,
+        }),
+        "remember_app_note" => Ok(ProposedAction::RememberAppNote {
+            app: req_str(args, "app")?,
+            note: req_str(args, "note")?,
+        }),
+        "web_fetch" | "web_search" => {
+            let url = opt_str(args, "url")
+                .or_else(|| opt_str(args, "query"))
+                .ok_or(ActionParseError::InvalidField("url"))?;
+            Ok(ProposedAction::WebFetch { url })
+        }
         "annotate" => Ok(ProposedAction::Annotate {
             kind: opt_str(args, "kind").unwrap_or_else(|| "box".into()),
             x: req_coord(args, "x")?,
             y: req_coord(args, "y")?,
             w: opt_coord(args, "w")?,
             h: opt_coord(args, "h")?,
+            to_x: opt_coord(args, "to_x")?,
+            to_y: opt_coord(args, "to_y")?,
+            radius: opt_coord(args, "radius")?,
             label: opt_str(args, "label"),
         }),
         "say" => Ok(ProposedAction::Say {

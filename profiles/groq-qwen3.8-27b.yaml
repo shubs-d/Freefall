@@ -1,0 +1,24 @@
+id: groq-qwen3.8-27b
+provider: groq
+model: qwen/qwen3.8-27b
+default_base_url: https://api.groq.com/openai/v1
+recommended_preset: fast
+max_long_edge: 1024
+target_fps: 8
+capabilities:
+  vision: true
+  tool_calling: true
+  streaming: true
+  native_audio: false
+  native_video: false
+  max_images: 4
+  prompt_caching: false
+  json_schema: true
+  coord_convention:
+    kind: image_pixels
+pricing:
+  input_per_1m_usd: 0.24
+  output_per_1m_usd: 0.60
+  cached_input_per_1m_usd: 0.24
+quirks:
+  - Groq free tier enforces strict per-minute TPM limits; pair with --fallback-provider gemini for long multi-step sessions.

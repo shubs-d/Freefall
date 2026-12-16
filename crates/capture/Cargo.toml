@@ -12,6 +12,7 @@ publish.workspace = true
 base64.workspace = true
 freefall-types.workspace = true
 image.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

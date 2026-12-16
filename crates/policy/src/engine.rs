@@ -3,15 +3,34 @@
 use crate::action::ProposedAction;
 use freefall_types::RiskClass;
 use freefall_types::geometry::{CapturePx, Rect};
+use serde::{Deserialize, Serialize};
 
 /// Context about the currently focused desktop state when evaluating an action.
 #[derive(Debug, Clone, Default)]
 pub struct ActionContext {
     pub focused_app: Option<String>,
     pub focused_title: Option<String>,
+    /// Set by AT-SPI2 / UIA when the focused UI control is a password / credential input.
+    pub focused_is_password_field: bool,
+    /// Set on Windows when the foreground window belongs to an elevated (UIPI) process.
+    pub focused_is_elevated: bool,
     /// Screen regions owned by Freefall itself (confirm cards, Stop button) that
     /// the agent is never allowed to click or drag into.
     pub protected_rects: Vec<Rect<CapturePx>>,
+}
+
+/// User-configurable policy rules (loaded from `Config.safety`; never modifiable by the model).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PolicyRules {
+    /// Requirement R6 Guide Mode: blocks all mutating input (`Click`, `TypeText`, `PressKey`, `Drag`).
+    pub guide_mode: bool,
+    /// Optional explicit allowlist of app names/substrings (empty = allow all non-denied apps).
+    pub allow_apps: Vec<String>,
+    /// Additional user-configured deny-listed app/site substrings.
+    pub deny_apps: Vec<String>,
+    /// Whether `web_fetch` / `web_search` is permitted by user config.
+    pub allow_web_tools: bool,
 }
 
 /// An action cleared by [`PolicyEngine`] (or confirmed by the physical user).
@@ -75,6 +94,7 @@ const DENY_APP_KEYWORDS: &[&str] = &[
     "1password",
     "bitwarden",
     "lastpass",
+    "proton pass",
     "polkit",
     "pkexec",
     "pinentry",
@@ -86,6 +106,9 @@ const DENY_APP_KEYWORDS: &[&str] = &[
 const DENY_TITLE_KEYWORDS: &[&str] = &[
     "password",
     "passphrase",
+    "two-factor",
+    "2fa",
+    "verification code",
     "unlock keyring",
     "authenticate",
     "authentication required",
@@ -93,6 +116,8 @@ const DENY_TITLE_KEYWORDS: &[&str] = &[
     "uac",
     "secure desktop",
     "online banking",
+    "captcha",
+    "verify you are human",
 ];
 
 const TERMINAL_KEYWORDS: &[&str] = &[
@@ -135,13 +160,23 @@ const SENSITIVE_BUTTON_VERBS: &[&str] = &[
     "confirm payment",
 ];
 
-/// Deterministic policy engine v1.
+/// Deterministic policy engine.
 #[derive(Debug, Default, Clone)]
-pub struct PolicyEngine;
+pub struct PolicyEngine {
+    rules: PolicyRules,
+}
 
 impl PolicyEngine {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn with_rules(rules: PolicyRules) -> Self {
+        Self { rules }
+    }
+
+    pub fn rules(&self) -> &PolicyRules {
+        &self.rules
     }
 
     pub fn evaluate(&self, action: ProposedAction, ctx: &ActionContext) -> PolicyOutcome {
@@ -156,10 +191,27 @@ impl PolicyEngine {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        // 1. ReadOnly actions are always allowed (even if we're just reporting/asking).
+        // 0. Web tools gate (Requirement R7 & Section 6).
+        if matches!(action, ProposedAction::WebFetch { .. }) {
+            if !self.rules.allow_web_tools {
+                return PolicyOutcome::Deny {
+                    reason: "web_fetch is disabled (`egress.allow_web_tools = false`)".into(),
+                };
+            }
+            return PolicyOutcome::Allow(AuthorizedAction {
+                action,
+                risk: RiskClass::ReadOnly,
+                reason: "opt-in web lookup permitted".into(),
+            });
+        }
+
+        // 1. ReadOnly actions are always allowed.
         if matches!(
             action,
             ProposedAction::Wait { .. }
+                | ProposedAction::Zoom { .. }
+                | ProposedAction::ReadScreen
+                | ProposedAction::RememberAppNote { .. }
                 | ProposedAction::Annotate { .. }
                 | ProposedAction::Say { .. }
                 | ProposedAction::AskUser { .. }
@@ -169,11 +221,38 @@ impl PolicyEngine {
             return PolicyOutcome::Allow(AuthorizedAction {
                 action,
                 risk: RiskClass::ReadOnly,
-                reason: "read-only / narration action".into(),
+                reason: "read-only / narration / perception action".into(),
             });
         }
 
-        // 2. Deny / HandOff when focused on credential/auth/banking contexts.
+        // 2. Guide Mode enforcement (Requirement R6): point and explain, never click or type.
+        if self.rules.guide_mode
+            && matches!(
+                action,
+                ProposedAction::Click { .. }
+                    | ProposedAction::Drag { .. }
+                    | ProposedAction::TypeText { .. }
+                    | ProposedAction::PressKey { .. }
+                    | ProposedAction::OpenApp { .. }
+                    | ProposedAction::FocusWindow { .. }
+            )
+        {
+            return PolicyOutcome::Deny {
+                reason: "Guide mode is active: draw annotations (`annotate`) and narrate (`say`) instead of clicking or typing".into(),
+            };
+        }
+
+        // 3. Elevated UIPI / Password field / Credential / CAPTCHA handoff (Section 4.10 & Section 6).
+        if ctx.focused_is_elevated {
+            return PolicyOutcome::HandOff {
+                reason: "foreground window is elevated (Administrator / UIPI boundary)".into(),
+            };
+        }
+        if ctx.focused_is_password_field {
+            return PolicyOutcome::HandOff {
+                reason: "focused control is a password / secure credential field".into(),
+            };
+        }
         if let Some(kw) = DENY_APP_KEYWORDS.iter().find(|&&k| app_lc.contains(k)) {
             return PolicyOutcome::HandOff {
                 reason: format!("focused app matched protected keyword '{kw}'"),
@@ -184,8 +263,27 @@ impl PolicyEngine {
                 reason: format!("focused window title matched protected context '{kw}'"),
             };
         }
+        for user_deny in &self.rules.deny_apps {
+            let d = user_deny.trim().to_ascii_lowercase();
+            if !d.is_empty() && (app_lc.contains(&d) || title_lc.contains(&d)) {
+                return PolicyOutcome::HandOff {
+                    reason: format!("focused window matched user deny-list entry '{user_deny}'"),
+                };
+            }
+        }
+        if !self.rules.allow_apps.is_empty() && !app_lc.is_empty() {
+            let permitted = self.rules.allow_apps.iter().any(|a| {
+                let al = a.trim().to_ascii_lowercase();
+                !al.is_empty() && (app_lc.contains(&al) || title_lc.contains(&al))
+            });
+            if !permitted {
+                return PolicyOutcome::Deny {
+                    reason: format!("focused app '{app_lc}' is not in configured allow_apps list"),
+                };
+            }
+        }
 
-        // 3. Protect Freefall's own UI from synthetic clicks/drags.
+        // 4. Protect Freefall's own UI from synthetic clicks/drags.
         if let Some((px, py)) = pointer_target(&action)
             && ctx.protected_rects.iter().any(|r| point_in_rect(px, py, r))
         {
@@ -194,12 +292,31 @@ impl PolicyEngine {
             };
         }
 
-        // 4. Sensitive checks.
+        // 5. Sensitive checks.
         let in_terminal = TERMINAL_KEYWORDS
             .iter()
             .any(|&k| contains_word(&app_lc, k) || contains_word(&title_lc, k));
 
         match &action {
+            ProposedAction::OpenApp { app } => {
+                let target_lc = app.to_ascii_lowercase();
+                if DENY_APP_KEYWORDS.iter().any(|&k| target_lc.contains(k)) {
+                    return PolicyOutcome::Deny {
+                        reason: format!("cannot launch protected application '{app}'"),
+                    };
+                }
+                if TERMINAL_KEYWORDS
+                    .iter()
+                    .any(|&k| contains_word(&target_lc, k))
+                {
+                    let reason = format!("launching terminal/shell '{app}' requires confirmation");
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason,
+                    });
+                }
+            }
             ProposedAction::Click { target_label, .. }
             | ProposedAction::Drag { target_label, .. } => {
                 if let Some(lbl) = target_label {
@@ -258,7 +375,7 @@ impl PolicyEngine {
             _ => {}
         }
 
-        // 5. Default reversible action.
+        // 6. Default reversible action.
         PolicyOutcome::Allow(AuthorizedAction {
             action,
             risk: RiskClass::Reversible,
@@ -314,8 +431,11 @@ mod tests {
                 ..
             }
         ));
+        // Label-only click for a11y/OCR grounder is valid:
+        assert!(parse_tool_call("click", &serde_json::json!({"target_label": "Submit"})).is_ok());
         assert!(parse_tool_call("unknown", &serde_json::json!({})).is_err());
         assert!(parse_tool_call("click", &serde_json::json!({"x": -5, "y": 10})).is_err());
+        assert!(parse_tool_call("click", &serde_json::json!({})).is_err());
     }
 
     #[test]
@@ -324,7 +444,7 @@ mod tests {
         let ctx = ActionContext {
             focused_app: Some("KeePassXC".into()),
             focused_title: Some("Unlock Database".into()),
-            protected_rects: vec![],
+            ..ActionContext::default()
         };
         let click = ProposedAction::Click {
             x: 50.0,
@@ -332,9 +452,21 @@ mod tests {
             button: MouseButton::Left,
             clicks: 1,
             target_label: None,
+            element_id: None,
         };
         assert!(matches!(
             engine.evaluate(click.clone(), &ctx),
+            PolicyOutcome::HandOff { .. }
+        ));
+
+        let pw_ctx = ActionContext {
+            focused_app: Some("firefox".into()),
+            focused_title: Some("Sign In".into()),
+            focused_is_password_field: true,
+            ..ActionContext::default()
+        };
+        assert!(matches!(
+            engine.evaluate(click.clone(), &pw_ctx),
             PolicyOutcome::HandOff { .. }
         ));
 
@@ -342,10 +474,49 @@ mod tests {
             focused_app: Some("notes".into()),
             focused_title: Some("Notes".into()),
             protected_rects: vec![Rect::new(0, 0, 120, 80)],
+            ..ActionContext::default()
         };
         assert!(matches!(
             engine.evaluate(click, &self_ctx),
             PolicyOutcome::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn guide_mode_blocks_mutating_actions_and_allows_annotations() {
+        let guide = PolicyEngine::with_rules(PolicyRules {
+            guide_mode: true,
+            ..PolicyRules::default()
+        });
+        let ctx = ActionContext::default();
+
+        let click = ProposedAction::Click {
+            x: 100.0,
+            y: 100.0,
+            button: MouseButton::Left,
+            clicks: 1,
+            target_label: Some("Crop".into()),
+            element_id: None,
+        };
+        assert!(matches!(
+            guide.evaluate(click, &ctx),
+            PolicyOutcome::Deny { .. }
+        ));
+
+        let arrow = ProposedAction::Annotate {
+            kind: "arrow".into(),
+            x: 60.0,
+            y: 60.0,
+            w: None,
+            h: None,
+            to_x: Some(100.0),
+            to_y: Some(100.0),
+            radius: None,
+            label: Some("Click Crop".into()),
+        };
+        assert!(matches!(
+            guide.evaluate(arrow, &ctx),
+            PolicyOutcome::Allow(_)
         ));
     }
 
@@ -355,16 +526,16 @@ mod tests {
         let email_ctx = ActionContext {
             focused_app: Some("email".into()),
             focused_title: Some("Compose Email".into()),
-            protected_rects: vec![],
+            ..ActionContext::default()
         };
 
-        // Saving draft is reversible; sending email is sensitive.
         let save_draft = ProposedAction::Click {
             x: 100.0,
             y: 200.0,
             button: MouseButton::Left,
             clicks: 1,
             target_label: Some("Save Draft".into()),
+            element_id: None,
         };
         assert!(matches!(
             engine.evaluate(save_draft, &email_ctx),
@@ -377,6 +548,7 @@ mod tests {
             button: MouseButton::Left,
             clicks: 1,
             target_label: Some("Send Email".into()),
+            element_id: None,
         };
         match engine.evaluate(send_btn, &email_ctx) {
             PolicyOutcome::NeedsConfirmation(pending) => {
@@ -390,7 +562,7 @@ mod tests {
         let term_ctx = ActionContext {
             focused_app: Some("foot".into()),
             focused_title: Some("bash".into()),
-            protected_rects: vec![],
+            ..ActionContext::default()
         };
         let type_cmd = ProposedAction::TypeText {
             text: "rm -rf /tmp/foo".into(),

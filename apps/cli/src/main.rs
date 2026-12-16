@@ -1,42 +1,12 @@
-//! Freefall CLI entrypoint.
+//! Freefall CLI entrypoint (`freefall`).
 
-mod agent;
-mod audit;
-mod doctor;
-mod key;
-mod run;
-
-use clap::{Parser, Subcommand, ValueEnum};
-use freefall_core::Preset;
+use clap::{Parser, Subcommand};
+use freefall_app::run::BackendArg;
+use freefall_app::voice_cmd::SttModeArg;
+use freefall_app::{PresetArg, ProviderArg, audit, doctor, key, notes_cmd, run, voice_cmd};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum ProviderArg {
-    Fake,
-    Groq,
-    OpenaiCompat,
-    Anthropic,
-    Gemini,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum PresetArg {
-    Careful,
-    Balanced,
-    Fast,
-}
-
-impl From<PresetArg> for Preset {
-    fn from(p: PresetArg) -> Self {
-        match p {
-            PresetArg::Careful => Preset::Careful,
-            PresetArg::Balanced => Preset::Balanced,
-            PresetArg::Fast => Preset::Fast,
-        }
-    }
-}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -51,14 +21,14 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run a session against a live provider (e.g. --provider groq) or deterministic fixture.
+    /// Run a desktop task against a live provider (`--provider gemini`, `--provider groq`) or deterministic fixture.
     Run {
         /// Prompt or instruction for the agent.
         prompt: String,
         /// Model provider adapter (defaults to `fake` when omitted or when `--fixture` is passed).
         #[arg(long, value_enum)]
         provider: Option<ProviderArg>,
-        /// Model ID (e.g. `qwen/qwen3.8-27b` for Groq, `gemini-3.5-flash-lite` for Gemini).
+        /// Model ID (e.g. `gemini-3.5-flash-lite`, `qwen/qwen3.8-27b`).
         #[arg(long)]
         model: Option<String>,
         /// Optional fallback provider if the primary provider fails or rate-limits before streaming.
@@ -73,16 +43,28 @@ enum Command {
         /// Keychain account name under service `dev.freefall.app` (defaults to provider name).
         #[arg(long)]
         api_key_account: Option<String>,
-        /// X11 display to control (e.g. `:99` for Xvfb/Xephyr; defaults to `$DISPLAY`).
+        /// Linux display backend (`auto` selects native Wayland on Hyprland/Wayland, else X11).
+        #[arg(long, value_enum, default_value_t = BackendArg::Auto)]
+        backend: BackendArg,
+        /// X11 display to control (e.g. `:99` for Xvfb/Xephyr; implies `--backend x11`).
         #[arg(long)]
         display: Option<String>,
         /// Run text/tool turns against the provider without OS screen capture or input.
         #[arg(long)]
         dry_run: bool,
+        /// Guide mode (Requirement R6): draw arrows/boxes/callouts and explain instead of clicking or typing.
+        #[arg(long)]
+        guide: bool,
+        /// Run inside an isolated virtual Xvfb display sandbox (Phase 4).
+        #[arg(long)]
+        sandbox_xvfb: bool,
+        /// Enable spoken TTS narration of captions with automatic barge-in cancellation.
+        #[arg(long)]
+        tts: bool,
         /// Maximum agent steps per session.
         #[arg(long, default_value_t = 15)]
         max_steps: u32,
-        /// Preset controlling resolution, cursor speed, and encoding quality.
+        /// Preset controlling resolution, cursor speed, and verification frequency.
         #[arg(long, value_enum)]
         preset: Option<PresetArg>,
         /// Auto-approve `Sensitive` policy confirmations (for sandboxed evals only).
@@ -95,14 +77,72 @@ enum Command {
         #[arg(long)]
         audit_dir: Option<PathBuf>,
     },
-    /// Inspect display server, keychain, local models, and platform readiness.
-    Doctor,
+    /// Control your desktop live with your voice (VAD + local Whisper or Groq Whisper + R3 speculation).
+    Voice {
+        /// Model provider adapter for desktop reasoning/actuation.
+        #[arg(long, value_enum, default_value_t = ProviderArg::Gemini)]
+        provider: ProviderArg,
+        /// Optional model ID override.
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional fallback provider.
+        #[arg(long, value_enum)]
+        fallback_provider: Option<ProviderArg>,
+        /// Optional fallback model ID.
+        #[arg(long)]
+        fallback_model: Option<String>,
+        /// Linux display backend (`auto`, `wayland`, or `x11`).
+        #[arg(long, value_enum, default_value_t = BackendArg::Auto)]
+        backend: BackendArg,
+        /// Optional X11 display override.
+        #[arg(long)]
+        display: Option<String>,
+        /// Speech-to-text backend (`auto` prefers local offline Whisper, `local`, or `groq`).
+        #[arg(long, value_enum, default_value_t = SttModeArg::Auto)]
+        stt: SttModeArg,
+        /// Push-to-Talk mode (press Enter to talk, press Enter again to execute).
+        #[arg(long)]
+        ptt: bool,
+        /// Exit after completing one spoken utterance instead of staying in hands-free mode.
+        #[arg(long)]
+        once: bool,
+        /// Guide mode: point and explain on the overlay instead of clicking/typing.
+        #[arg(long)]
+        guide: bool,
+        /// Enable spoken TTS narration with barge-in cancellation.
+        #[arg(long)]
+        tts: bool,
+        /// Preset (`careful`, `balanced`, `fast`).
+        #[arg(long, value_enum)]
+        preset: Option<PresetArg>,
+        /// Maximum agent steps per spoken task.
+        #[arg(long, default_value_t = 15)]
+        max_steps: u32,
+        /// Transcribe a WAV file instead of opening the live microphone (for testing/scripting).
+        #[arg(long)]
+        wav: Option<PathBuf>,
+    },
+    /// Inspect display server, permissions, keychain, audio/Whisper, and optionally `--calibrate` a model.
+    Doctor {
+        /// Run a synthetic visual grounding & latency calibration against `--provider`.
+        #[arg(long)]
+        calibrate: bool,
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Manage API keys in the OS keychain (never stored in config files).
     Key {
         #[command(subcommand)]
         action: key::KeyAction,
     },
-    /// Verify or inspect local hash-chained session audit logs.
+    /// View, edit, or delete per-app Markdown notes (`<data_dir>/notes/*.md`).
+    Notes {
+        #[command(subcommand)]
+        action: notes_cmd::NotesAction,
+    },
+    /// Verify, inspect, list, or one-click delete hash-chained session audit logs.
     Audit {
         #[command(subcommand)]
         action: audit::AuditAction,
@@ -129,8 +169,12 @@ async fn main() -> ExitCode {
             fallback_model,
             base_url,
             api_key_account,
+            backend,
             display,
             dry_run,
+            guide,
+            sandbox_xvfb,
+            tts,
             max_steps,
             preset,
             auto_approve_sensitive,
@@ -144,18 +188,62 @@ async fn main() -> ExitCode {
             fallback_model,
             base_url,
             api_key_account,
+            backend,
             display,
             dry_run,
+            guide,
+            sandbox_xvfb,
+            tts,
             max_steps,
             preset: preset.map(Into::into),
             auto_approve_sensitive,
             fixture,
             audit_dir,
+            external_bus: None,
         })
         .await
         .map_err(Into::into),
-        Command::Doctor => doctor::exec().await,
+        Command::Voice {
+            provider,
+            model,
+            fallback_provider,
+            fallback_model,
+            backend,
+            display,
+            stt,
+            ptt,
+            once,
+            guide,
+            tts,
+            preset,
+            max_steps,
+            wav,
+        } => {
+            voice_cmd::exec(voice_cmd::VoiceCmdArgs {
+                provider,
+                model,
+                fallback_provider,
+                fallback_model,
+                backend,
+                display,
+                stt,
+                ptt,
+                once,
+                guide,
+                tts,
+                preset,
+                max_steps,
+                wav,
+            })
+            .await
+        }
+        Command::Doctor {
+            calibrate,
+            provider,
+            model,
+        } => doctor::exec(calibrate, provider, model).await,
         Command::Key { action } => key::exec(action),
+        Command::Notes { action } => notes_cmd::exec(action),
         Command::Audit { action } => audit::exec(action),
     };
 

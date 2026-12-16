@@ -1,12 +1,23 @@
-//! Capture abstraction, downscaling/JPEG encoding, perceptual diffing, and settle detection.
+//! Capture abstraction, downscaling/JPEG encoding, perceptual diffing, settle detection,
+//! ~3s ring buffer + filmstrip transport, zoom crops, privacy redaction, and local OCR.
+
+pub mod ocr;
+pub mod redact;
+pub mod ring_buffer;
 
 use base64::Engine as _;
-use freefall_types::geometry::{CapturePx, ImageMapping, Size};
+use freefall_types::geometry::{CapturePx, ImageMapping, Rect, Size};
 use freefall_types::{FrameId, FrameMeta};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, RgbaImage};
 use std::time::{Duration, Instant};
+
+pub use ocr::{OcrWord, extract_ocr_words, find_ocr_target, is_tesseract_available};
+pub use redact::redact_raw_frame;
+pub use ring_buffer::{
+    FilmstripTransport, FrameRingBuffer, RealtimeTransport, TimestampedFrame, VisionTransport,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -127,6 +138,80 @@ impl Keyframer {
             model_w: mapping.model.w,
             model_h: mapping.model.h,
             change_ratio,
+        };
+
+        Ok(EncodedFrame {
+            id,
+            meta,
+            mapping,
+            jpeg_bytes,
+            jpeg_base64,
+            dhash,
+            tile_luma,
+        })
+    }
+
+    /// Encode a native-resolution zoom crop (`crop` in `CapturePx`, clamped to `raw` bounds)
+    /// so the model can read small UI text without blowing up full-screen token costs.
+    pub fn encode_crop(
+        &self,
+        raw: &RawFrame,
+        crop: Rect<CapturePx>,
+    ) -> Result<EncodedFrame, CaptureError> {
+        let expected_len = raw.width as usize * raw.height as usize * 4;
+        if raw.rgba.len() != expected_len {
+            return Err(CaptureError::InvalidFrame {
+                width: raw.width,
+                height: raw.height,
+                len: raw.rgba.len(),
+            });
+        }
+        let cx = crop.x.clamp(0, i64::from(raw.width.saturating_sub(1)));
+        let cy = crop.y.clamp(0, i64::from(raw.height.saturating_sub(1)));
+        let max_w = (i64::from(raw.width) - cx).max(1) as u32;
+        let max_h = (i64::from(raw.height) - cy).max(1) as u32;
+        let cw = crop.w.clamp(1, max_w);
+        let ch = crop.h.clamp(1, max_h);
+        let clamped_crop = Rect::new(cx, cy, cw, ch);
+
+        let capture_size: Size<CapturePx> = Size::new(raw.width, raw.height);
+        let mapping = ImageMapping::for_crop(capture_size, clamped_crop, self.max_long_edge)?;
+
+        let rgba_img = RgbaImage::from_raw(raw.width, raw.height, raw.rgba.clone()).ok_or(
+            CaptureError::InvalidFrame {
+                width: raw.width,
+                height: raw.height,
+                len: expected_len,
+            },
+        )?;
+        let dyn_img = DynamicImage::ImageRgba8(rgba_img).crop_imm(cx as u32, cy as u32, cw, ch);
+        let scaled = if mapping.model.w == cw && mapping.model.h == ch {
+            dyn_img.to_rgb8()
+        } else {
+            dyn_img
+                .resize_exact(mapping.model.w, mapping.model.h, FilterType::Triangle)
+                .to_rgb8()
+        };
+
+        let dhash = compute_dhash(&scaled);
+        let tile_luma = compute_tile_luma(&scaled);
+        let mut jpeg_bytes = Vec::with_capacity(32 * 1024);
+        let encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, self.jpeg_quality.max(82));
+        scaled
+            .write_with_encoder(encoder)
+            .map_err(|e| CaptureError::Encode(e.to_string()))?;
+        let jpeg_base64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+
+        let id = FrameId::new();
+        let meta = FrameMeta {
+            id,
+            monitor: raw.monitor,
+            layout_version: raw.layout_version,
+            capture_w: raw.width,
+            capture_h: raw.height,
+            model_w: mapping.model.w,
+            model_h: mapping.model.h,
+            change_ratio: 1.0,
         };
 
         Ok(EncodedFrame {
