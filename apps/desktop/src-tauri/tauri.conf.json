@@ -4,8 +4,6 @@
   "version": "0.0.1",
   "identifier": "dev.freefall.desktop",
   "build": {
-    "beforeDevCommand": "bun run dev",
-    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "bun run build",
     "frontendDist": "../dist"
   },
