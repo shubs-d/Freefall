@@ -4,8 +4,10 @@
 pub mod agent;
 pub mod audit;
 pub mod doctor;
+pub mod eval_cmd;
 pub mod grounding;
 pub mod key;
+pub mod mcp_cmd;
 pub mod notes_cmd;
 pub mod run;
 pub mod voice_cmd;

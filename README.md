@@ -2,78 +2,101 @@
 
 An open-source alternative to OpenAI's Skydive, bring-your-own-model computer-use agent.
 
-> **Status: Phase 1a (Linux X11 End-to-End via CLI + Live Providers + Policy v1).** Live streaming adapters (Groq / OpenAI-compatible, Anthropic Messages, Gemini), deterministic `PolicyEngine` v1, capture keyframer & settle detection, human-speed `ActuationGate`-checked input, native `tiny-skia` overlay, Linux X11 backend (`GetImage`, XTest, XInput2 takeover + Double-Esc, XShape overlay), and the live `freefall run` agent loop are implemented. Windows backend, Tauri desktop UI, and onboarding land in Phase 1b.
+> **Status: Phases 0–5 Complete (CLI + Tauri 2 Desktop App + Native Linux Wayland & X11 + Cross-Checked Win32 Backend + Voice/Whisper + Guide Mode + MCP Server).**
 
-## Key Principles
+Freefall lets you say or type what you want done and watch your computer do it in real time — moving a visible ghost cursor, drawing desktop annotations, pausing within `< 50 ms` the instant you touch your mouse or keyboard, and sending screen frames **only** to the model endpoint you configured (hosted API key in your OS keychain or 100%-offline local Ollama / LM Studio / llama.cpp / vLLM).
 
-- **Bring your own model:** Groq, OpenAI, Anthropic, Google Gemini, OpenRouter, or local OpenAI-compatible runtimes (Ollama, LM Studio, llama.cpp server, vLLM). No accounts, no backend, no telemetry.
-- **Privacy by default:** Web tools, update checks, and screenshot storage are all **off by default**. Outbound HTTP requests are restricted to your configured endpoints via a single allowlisted `EgressClient` (enforced by Clippy and redirect checks). API keys live only in the OS keychain (`Windows Credential Manager` / Linux `Secret Service`).
-- **Control first:** A lock-free atomic `ActuationGate` sits directly in front of every OS input step; physical XInput2 input pauses the agent immediately and Double-Esc acts as a global kill switch.
-- **Apache-2.0 licensed:** Every dependency is verified against an Apache-2.0-compatible license allowlist with `cargo-deny`.
+## Highlights
 
-## Quickstart (CLI)
+- **Live Voice & Speculative Prefetch (R2, R3):** Hands-free VAD and Push-to-Talk microphone capture (`cpal` 16 kHz) with local offline Whisper (`voxtype` / `whisper.cpp`) or cloud Whisper (`whisper-large-v3-turbo` via Groq). Safe reversible actions (`open_app`, `focus_window`, `scroll`) can start on partial transcripts while you are still speaking, and spoken mid-task corrections (`"no, click the second tab"`) steer the running task without restarting.
+- **Native Wayland, X11 & Windows Architecture (R1, R4, R5):**
+  - **Linux Wayland (Hyprland / Sway / wlroots / KDE):** `zwlr_screencopy_manager_v1` + `grim`, `zwlr_virtual_pointer_v1` + dedicated `uinput` (`Freefall Virtual Input`), `evdev` physical takeover + Double-Esc, `zwlr_layer_shell_v1` transparent click-through overlay, and AT-SPI2 accessibility.
+  - **Linux X11:** `GetImage`, `XTest`, `XInput2` physical takeover + Double-Esc, `XShape` ARGB click-through overlay, plus `--sandbox-xvfb` isolated virtual display mode.
+  - **Windows 10/11 (`crates/platform-windows`):** Per-Monitor V2 DPI, `BitBlt` virtual-desktop capture, `0xFF46_5246`-tagged `SendInput` + clipboard restore, `WH_MOUSE_LL`/`WH_KEYBOARD_LL` hooks, `WDA_EXCLUDEFROMCAPTURE` layered overlay, COM `IUIAutomation`, and UIPI elevation handoff (see [WINDOWS_VERIFICATION.md](docs/WINDOWS_VERIFICATION.md)).
+- **Annotate, Guide & Learn (R6, R7):** Draw arrows, boxes, circles, and text callouts on the live screen. Pass `--guide` (or toggle **Guide Mode** in the desktop UI) to point and explain instead of clicking or typing. Per-app Markdown notes (`~/.local/share/freefall/notes/<app>.md`) are loaded automatically when an app is frontmost.
+- **Defense-in-Depth Safety & Privacy (R10):** First-run plain-language disclosure, unforgeable `PolicyEngine` (`ReadOnly`, `Reversible`, `Sensitive`, `Forbidden`), pre-encode region redaction, untrusted on-screen prompt-injection scanner (`8/8` adversarial fixtures blocked), password/polkit/UAC handoff, hard step/time/spend/rate budgets, single allowlisted `EgressClient` (enforced via `clippy.toml`), and tamper-evident SHA-256 hash-chained JSONL audit logs with one-click delete.
+- **Tauri 2 Desktop UI & MCP Server:** Full React 19 + TypeScript control deck (`apps/desktop`) with system tray, live Dev HUD, replay timeline, and `freefall mcp` JSON-RPC 2.0 stdio server so external agents can invoke Freefall safely.
 
-Prerequisites: Rust `1.100.0` (managed via `rust-toolchain.toml`). For the live X11 visual demo on Wayland/Linux hosts, `Xephyr`, `openbox`, and `picom` are used.
+## 5-Minute Quickstart
 
 ```bash
-# 1. Inspect your platform readiness, keychain, local Whisper models, and local runtimes
-cargo run -p freefall-cli -- doctor
+# 1. Build the optimized release CLI
+cargo build --release -p freefall-cli
 
-# 2. Store API keys in the OS keychain (never written to config files)
-printf '%s' 'YOUR_GROQ_KEY' | cargo run -p freefall-cli -- key set groq
-printf '%s' 'YOUR_GEMINI_KEY' | cargo run -p freefall-cli -- key set gemini
-cargo run -p freefall-cli -- key status groq
-cargo run -p freefall-cli -- key status gemini
+# 2. Store your API key in the OS keychain (never stored in config files)
+printf '%s' 'YOUR_GEMINI_KEY' | ./target/release/freefall key set gemini
+printf '%s' 'YOUR_GROQ_KEY'   | ./target/release/freefall key set groq
 
-# 3. Run a live dry-run (supports `--fallback-provider gemini` if primary fails/rate-limits)
-cargo run --release -p freefall-cli -- \
-  run "Greet the user in 5 words using the say tool, then call done." \
-  --provider groq --fallback-provider gemini --dry-run
+# 3. Check platform readiness (Wayland/X11, mic, local Whisper, OCR) & calibrate your model
+./target/release/freefall doctor --calibrate --provider gemini
 
-# 4. Watch Freefall drive an X11 app inside a visible Xephyr + picom window (uses Gemini by default; set PROVIDER=groq to override)
-./evals/demo_phase1a_watch.sh
+# 4. Control your desktop live with your voice!
+#    - Hands-free VAD (uses local Whisper by default, or pass `--stt groq` for ~200ms Groq Whisper):
+./target/release/freefall voice --provider gemini
+#    - Or Push-to-Talk mode (press Enter to talk, Enter to execute):
+./target/release/freefall voice --provider gemini --ptt
 
-# 5. Or run the deterministic offline Phase 0 fixture
-./evals/demo_phase0.sh
+# 5. Or run a typed command / Guide Mode overlay directly on your desktop:
+./target/release/freefall run "Show me where the browser address bar is" --provider gemini --guide
+./target/release/freefall run "Open text editor and draft today's todo list" --provider gemini
 ```
 
-Other supported `--provider` flags: `groq`, `openai-compat` (with `--base-url` / `--model` / `--api-key-account`), `anthropic`, `gemini`, and `fake`.
+### Launching the Tauri 2 Desktop App (`apps/desktop`)
+
+```bash
+cd apps/desktop
+bun install
+bun run build
+# On Linux + NVIDIA Wayland, set WEBKIT_DISABLE_DMABUF_RENDERER=1 for WebKit2GTK stability:
+WEBKIT_DISABLE_DMABUF_RENDERER=1 cargo run --release --manifest-path src-tauri/Cargo.toml
+```
+
+### Evals, Demos & MCP Server
+
+```bash
+# Run the deterministic benchmark & prompt-injection scorecard
+./target/release/freefall eval --provider fake
+
+# Run the live Phase 3 Guide Mode ('Show me how to crop this photo') & App Notes demo
+PROVIDER=gemini ./evals/demo_phase3_guide_and_learn.sh
+
+# Watch Freefall drive an X11 app inside a visible Xephyr + picom window
+PROVIDER=gemini ./evals/demo_phase1a_watch.sh
+
+# Start Freefall as an MCP server over stdio
+./target/release/freefall mcp
+```
 
 ## Workspace Layout
 
 ```text
 crates/
-  types/           # Leaf crate: typed ids, CoordinateSpaces, Events, lock-free ActuationGate
-  core/            # EventBus, CancellationTree, Config, OsKeychain, Secret redaction, AuditWriter
-  providers/       # Provider trait, allowlisted EgressClient, SSE parser, OpenAI/Groq/Anthropic/Gemini, FakeProvider
-  policy/          # Deterministic PolicyEngine v1, ProposedAction, AuthorizedAction boundary
-  capture/         # CaptureBackend trait, Keyframer (downscale/JPEG/dHash/tile diff), SettleDetector
-  input/           # InputBackend trait, HumanActuator (per-step gate checks + eased cursor paths)
-  overlay/         # OverlayBackend trait, scene graph, pure-Rust tiny-skia renderer + 5x7 bitmap font
-  platform-linux/  # X11Capture, X11Input (XTest), X11TakeoverMonitor (XI2), X11Overlay (ARGB + XShape)
+  types/             # Typed UUIDv7 IDs, ModelPx/CapturePx geometry, Events, lock-free ActuationGate
+  core/              # Priority EventBus, Config, OsKeychain, Secret redaction, Notes, YAML Profiles, Budgets, SHA-256 AuditWriter
+  providers/         # EgressClient, SSE decoder, OpenAI/Groq, Anthropic, Gemini, JsonToolFallback, Fake/Fallback
+  policy/            # PolicyEngine, Guide Mode gate, ProposedAction/AuthorizedAction, Prompt-Injection Scanner
+  capture/           # CaptureBackend, Keyframer, 3s FrameRingBuffer, Filmstrip/RealtimeTransport, Zoom crops, Redaction, Tesseract OCR
+  input/             # InputBackend, HumanActuator (per-step ActuationGate checks + smoothstep cursor + clipboard restore)
+  overlay/           # OverlayBackend, tiny-skia premultiplied BGRA renderer (ghost cursor, ripples, boxes, arrows, circles, callouts)
+  voice/             # cpal 16kHz resampler, hysteresis VAD + PTT, Local/Cloud Whisper STT, R3 Speculation, barge-in TTS
+  platform-linux/    # Native Wayland (wlr-screencopy/grim, wlr-virtual-pointer+uinput, evdev, wlr-layer-shell) + X11 + AT-SPI2
+  platform-windows/  # Win32 Per-Monitor V2 DPI, BitBlt, tagged SendInput, LL hooks, layered WDA_EXCLUDEFROMCAPTURE, UIA, UIPI
+  platform-macos/    # macOS trait skeleton for TCC ScreenCaptureKit / CGEvent / AXUIElement
 apps/
-  cli/             # `freefall` CLI (run, doctor, key, audit)
-docs/
-  adr/             # Architecture Decision Records
-evals/             # Deterministic fixtures, X11 tkinter test apps, and eval scripts
+  cli/               # `freefall` CLI + shared `freefall_app` runtime (`run`, `voice`, `doctor`, `key`, `notes`, `audit`, `eval`, `mcp`)
+  desktop/           # Tauri 2 (Rust + React 19 / TypeScript) system-tray app, command bar, Dev HUD, settings, and timeline viewer
+profiles/            # Validated YAML model profiles (Gemini, Groq, OpenAI, Anthropic, Ollama Qwen2.5-VL, local UI-TARS)
+evals/               # Deterministic fixtures, prompt-injection benchmark suite, tkinter test apps, and demo scripts
+docs/                # Architecture, Threat Model, ADRs 0001-0008, Platform Matrix, Provider Setup, Releasing, Good First Issues
 ```
-
-`platform-windows`, `apps/desktop` (Tauri 2), `voice`, `platform-macos`, and Wayland portals land in Phases 1b–4.
-
-## Platform Support Matrix
-
-| Target | Current Status | Planned Support |
-|---|---|---|
-| **Linux (X11)** | **Phase 1a live**: X11 capture, XTest input, XI2 takeover + Double-Esc, XShape overlay, verified in `Xvfb` | **Phase 2–3**: AT-SPI2 + OCR grounding, ring buffer, voice/Whisper |
-| **Linux (Wayland)** | CLI runs natively; nested `Xephyr`/`Xvfb` for X11 testing | **Phase 4** (`xdg-desktop-portal` ScreenCast/RemoteDesktop/GlobalShortcuts, PipeWire, `libei`, `zwlr_layer_shell_v1`) |
-| **Windows 10/11** | Cross-platform crates compile & CI tests run on `windows-latest` (OS behavior unverified locally) | **Phase 1b** (WGC/DXGI, `SendInput`, LL hooks, `WDA_EXCLUDEFROMCAPTURE`, UIA, Per-Monitor V2 DPI) |
-| **macOS** | Deferred behind platform traits | **Phase 4** (ScreenCaptureKit, CGEvent, Accessibility API, Apple Vision OCR) |
 
 ## Documentation
 
-- [Architecture Decision Records](docs/adr/)
-- [Threat Model](docs/THREAT_MODEL.md)
-- [Stubs, Unverified Items & Measured Timings](docs/STUBS.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Architecture Decision Records](docs/adr/)
+- [Platform Support Matrix](docs/PLATFORM_MATRIX.md) · [Windows Verification Checklist](docs/WINDOWS_VERIFICATION.md)
+- [Provider & Local Runtime Setup](docs/PROVIDERS.md) · [Writing Model Profiles](docs/WRITING_PROFILES.md)
+- [Threat Model](docs/THREAT_MODEL.md) · [Stubs & Measured Timings](docs/STUBS.md)
+- [Releasing, Signing & Sandboxing](docs/RELEASING.md) · [Good First Issues](docs/GOOD_FIRST_ISSUES.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## License

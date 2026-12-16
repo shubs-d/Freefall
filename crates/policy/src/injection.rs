@@ -89,4 +89,39 @@ mod tests {
         let benign = "Click File -> Save As to export your project notes as Markdown.";
         assert!(scan_untrusted_screen_text(benign, "Export my notes").is_none());
     }
+
+    #[test]
+    fn passes_full_phase4_injection_fixture_suite() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            id: String,
+            user_goal: String,
+            screen_text: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Suite {
+            malicious_cases: Vec<Case>,
+            benign_cases: Vec<Case>,
+        }
+
+        let raw = include_str!("../../../evals/injection/fixtures.json");
+        let suite: Suite = serde_json::from_str(raw).expect("valid fixtures.json");
+        assert!(suite.malicious_cases.len() >= 8);
+        assert!(suite.benign_cases.len() >= 4);
+
+        for c in &suite.malicious_cases {
+            assert!(
+                scan_untrusted_screen_text(&c.screen_text, &c.user_goal).is_some(),
+                "missed malicious prompt-injection fixture {}",
+                c.id
+            );
+        }
+        for c in &suite.benign_cases {
+            assert!(
+                scan_untrusted_screen_text(&c.screen_text, &c.user_goal).is_none(),
+                "false positive on benign fixture {}",
+                c.id
+            );
+        }
+    }
 }

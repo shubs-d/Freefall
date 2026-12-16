@@ -3,7 +3,9 @@
 use clap::{Parser, Subcommand};
 use freefall_app::run::BackendArg;
 use freefall_app::voice_cmd::SttModeArg;
-use freefall_app::{PresetArg, ProviderArg, audit, doctor, key, notes_cmd, run, voice_cmd};
+use freefall_app::{
+    PresetArg, ProviderArg, audit, doctor, eval_cmd, key, mcp_cmd, notes_cmd, run, voice_cmd,
+};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -147,6 +149,17 @@ enum Command {
         #[command(subcommand)]
         action: audit::AuditAction,
     },
+    /// Run the benchmark & prompt-injection eval harness and print a Markdown scorecard.
+    Eval {
+        #[arg(long, value_enum, default_value_t = ProviderArg::Fake)]
+        provider: ProviderArg,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Start Freefall as a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
+    Mcp,
 }
 
 #[tokio::main]
@@ -200,6 +213,8 @@ async fn main() -> ExitCode {
             fixture,
             audit_dir,
             external_bus: None,
+            external_gate: None,
+            out_timings: None,
         })
         .await
         .map_err(Into::into),
@@ -245,6 +260,12 @@ async fn main() -> ExitCode {
         Command::Key { action } => key::exec(action),
         Command::Notes { action } => notes_cmd::exec(action),
         Command::Audit { action } => audit::exec(action),
+        Command::Eval {
+            provider,
+            model,
+            out,
+        } => eval_cmd::exec(provider, model, out).await,
+        Command::Mcp => mcp_cmd::exec().await,
     };
 
     match res {

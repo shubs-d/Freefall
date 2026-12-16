@@ -52,6 +52,8 @@ pub struct RunArgs {
     pub fixture: Option<PathBuf>,
     pub audit_dir: Option<PathBuf>,
     pub external_bus: Option<(SessionId, Arc<EventBus>)>,
+    pub external_gate: Option<Arc<ActuationGate>>,
+    pub out_timings: Option<Arc<std::sync::Mutex<Vec<StepTiming>>>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -378,7 +380,9 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         None => (SessionId::new(), Arc::new(EventBus::new()), false),
     };
     let task = TaskId::new();
-    let gate = Arc::new(ActuationGate::new());
+    let gate = args
+        .external_gate
+        .unwrap_or_else(|| Arc::new(ActuationGate::new()));
 
     let mut sub = bus.subscribe();
     let mut writer = AuditWriter::open_in_dir(&audit_dir, session)?;
@@ -472,6 +476,12 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     }
     let logged = audit_handle.await.map_err(|_| RunError::Join)??;
     let verified = verify_chain(&audit_path)?;
+
+    if let Some(ref sink) = args.out_timings
+        && let Ok(mut guard) = sink.lock()
+    {
+        *guard = timings.clone();
+    }
 
     print_summary(
         session,

@@ -1,6 +1,9 @@
 /target
+**/target
 **/node_modules
 /dist
+**/dist
+apps/desktop/src-tauri/gen/
 *.log
 .env
 .env.*

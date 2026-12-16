@@ -1,35 +1,27 @@
-# Stubs, Unverified Items & Phase Measurements
+# Stubs, Unverified Items & Measured Timings (Phases 0–5)
 
-Everything below is intentionally deferred or unverified as of **Phase 1a**. No stubbed paths pretend to work silently.
+Per Section 10 ("Never claim something works unless you ran it"), every platform behavior that could not be exercised on physical hardware during development on this Arch Linux (Hyprland / Wayland) host is listed explicitly below alongside its verification path.
 
-## Stubbed / Deferred Components
+## Remaining Stubs & Unverified OS-Level Behaviors
 
-| Area | Current State (Phase 1a) | Planned Phase | Verification Gap |
+| Component | Current Implementation Status | What Was Verified | What Remains Unverified Locally & How to Verify |
 |---|---|---|---|
-| **Windows backend (`platform-windows`)** | Not yet implemented; `freefall run` errors clearly on Windows unless `--dry-run` is passed | Phase 1b | **Unverified locally**: no Windows machine/VM available; GitHub Actions `windows-latest` verifies compilation and cross-platform unit tests only |
-| **Tauri 2 desktop UI (`apps/desktop`)** | Not yet scaffolded; `freefall` CLI only (policy confirmations prompt in terminal unless `--auto-approve-sensitive`) | Phase 1b | No command bar, settings UI, review cards, or Stop button yet |
-| **Accessibility & OCR grounding (AT-SPI2 / UIA / `ocrs`)** | `X11Capture` reads `_NET_ACTIVE_WINDOW` (`WM_CLASS` + `_NET_WM_NAME`) for policy context; grounding relies on planner pixel coordinates only | Phase 2 | General VLMs can miss small single-line controls by 15–40 px without a11y/OCR/dedicated grounding |
-| **Streaming action execution & ring buffer / filmstrip** | Turn-level tool execution with single latest frame (`compact_messages(..., 1)`) and `SettleDetector`; no mid-stream cancellation or filmstrip yet | Phase 2 | Mid-task steering and streaming first-action execution land in Phase 2 |
-| **Voice / VAD / local Whisper (`crates/voice`)** | `freefall doctor` detects existing local `ggml` `.bin` models; no audio capture or STT runtime yet | Phase 2 | Local `whisper-rs` binding & VAD not yet wired |
-| **Model profiles (`profiles/`)** | ADR 0006 written; `profiles/` directory empty; coordinate convention defaults to `ImagePixels` | Phase 1b/2 | YAML parser & per-model coordinate conventions (`0..1000`, etc.) |
-| **X11 composited overlay visual check** | `X11Overlay` (ARGB override-redirect + empty `XShape` input region) compiles and degrades cleanly to inactive on uncomposited `Xvfb`; rendering verified via `tiny-skia` unit tests | Phase 1a user check | Not yet visually inspected inside `Xephyr` + `picom` (`./evals/demo_phase1a_watch.sh`) |
-| **Physical X11 mouse/Double-Esc takeover** | `X11TakeoverMonitor` verified not to false-trigger on `XTEST` synthetic input in `Xvfb` | Phase 1a user check | Real physical mouse/Double-Esc pause under `Xephyr` has not been triggered by hand yet |
-| **Linux Wayland & macOS** | Wayland portals/PipeWire/`libei` and macOS backends deferred | Phase 4 | Host runs Hyprland (Wayland); Phase 1a X11 verified in nested `Xvfb` |
+| **Windows Backend (`crates/platform-windows`)** | **Implemented** (Per-Monitor V2 DPI, `BitBlt` virtual-desktop capture, `0xFF46_5246`-tagged `SendInput` + Unicode clipboard paste/restore, `WH_MOUSE_LL`/`WH_KEYBOARD_LL` takeover + Double-Esc, `WDA_EXCLUDEFROMCAPTURE` layered click-through overlay, COM `IUIAutomation` snapshot & password-field detector, UIPI `TokenElevation` check) | `cargo clippy -p freefall-platform-windows --target x86_64-pc-windows-msvc -- -D warnings` passes locally; full workspace builds and passes unit tests on GitHub Actions `windows-latest` | **Unverified on interactive multi-monitor Windows desktop**: run the 5-step checklist in [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md) |
+| **macOS Backend (`crates/platform-macos`)** | **Trait adapter skeleton** (`MacOsCapture`, `MacOsInput`, `MacOsOverlay` behind `CaptureBackend` / `InputBackend` / `OverlayBackend` returning explicit errors) | Compiles and passes `clippy -- -D warnings` & unit tests | Requires macOS host + signed binary with TCC (`ScreenCaptureKit`, `CGEvent`, `AXUIElement`) |
+| **Stock GNOME Wayland (without `zwlr_layer_shell_v1` / `zwlr_screencopy_manager_v1`)** | `WaylandOverlay` degrades cleanly to inactive when `zwlr_layer_shell_v1` is absent; `WaylandCapture` falls back to `grim`; `--sandbox-xvfb` runs isolated X11 anywhere | Verified native `zwlr_screencopy_manager_v1` + `zwlr_virtual_pointer_v1` + `uinput` + `evdev` takeover + `zwlr_layer_shell_v1` overlay on **Hyprland 0.57.2 (Wayland)** | Native `xdg-desktop-portal` PipeWire + `libei` path for stock GNOME Shell is listed in [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md) |
+| **Interactive Human Voice Utterance** | `cpal` mic stream (`48000 Hz, 2 ch` PipeWire/ALSA), 16 kHz resampler, hysteresis VAD + PTT, `LocalWhisperStt` (`voxtype` `ggml-base.en.bin` / `whisper-cli`), `CloudWhisperStt` (Groq `whisper-large-v3-turbo` over `EgressClient`), R3 speculation, and `TtsNarrator` implemented and unit-tested | Mic probe, WAV codec, VAD state machine, local `voxtype` `base.en` invocation (`1.20s`), multipart `CloudWhisperStt`, and R3 partial-transcript speculation verified via automated tests | Run `./target/release/freefall voice --provider gemini` (or `--stt groq`) and speak directly into your microphone |
 
-## Measured Phase 1a Timings & Honest Eval Results
+## Measured Performance & Eval Benchmarks (Release Build on Host)
 
-- **Gemini `--dry-run` (`gemini-3.5-flash-lite`, release build):**
-  - Step 1: `ttft=2475ms`, `model=2475ms`, `tokens=(252in/21out)`
-  - Step 2: `ttft=878ms`, `model=880ms`, `tokens=(284in/29out)`
-  - Outcome: `Done`, 15-event SHA-256 audit chain verified.
-- **Gemini + `Xvfb` 1280×720 (`Balanced` preset -> `1024x576` JPEG, `NormalizedXY { scale: 1000 }`):**
-  - **Eval pass rate: `5 / 5` passed** (`Notes`, `Form`, `Email Draft`, `Search 3rd Result`, `Rename File`), with all 5 session audit hash chains verified (`46`–`54` events each).
-  - Capture/encode across all 12 steps: `cap=2–9ms`, `enc=26–51ms` (median ~`37ms` capture+encode).
-  - Model TTFT: `1565–2780ms` typical (two steps at `7726–8247ms` due to thinking/API variance); actuation `267–1018ms` (smooth cursor motion across batched actions); settle `373–445ms`; step totals `2281–8370ms`.
-- **Groq `--dry-run` (`qwen/qwen3.8-27b`, release build):**
-  - Step 1: `ttft=441ms`, `model=443ms`, `tokens=(519in/32out)`
-  - Step 2: `ttft=320ms`, `model=320ms`, `tokens=(569in/37out)`
-  - Outcome: `Done`, 19-event SHA-256 audit chain verified.
-- **Groq + `Xvfb` 1280×720 (earlier pre-`NormalizedXY` run on `8,000 TPM` free-tier key):**
-  - Unthrottled step 1 (`notes_app.py`): `cap=5ms`, `enc=41ms` (`46ms` capture+encode), `ttft=596ms`, `act=207ms`, `settle=312ms`, `total=1167ms` (`2250` input tokens).
-  - **Eval status (honest):** `0/2` completed before stopping to conserve the `100 RPD` quota (`8,000 TPM` limit triggered 8–35 s `429` backoffs after step 1, and that run preceded the `NormalizedXY { scale: 1000 }` fix). Use `--provider groq --fallback-provider gemini` to automatically fall back to Gemini on Groq rate limits or failures.
+- **Capture + Keyframe Encode (`1920x1080` / `1024x680` -> JPEG + 64-bit `dHash` + 8×8 tile luma):**
+  - Release build: **`cap = 1–4 ms`**, **`enc = 8–12 ms`**, **combined `cap+enc = 9–16 ms`** (Section 5 target: **`< 50 ms`** — achieved).
+  - Synthetic 1280×720 eval harness (`freefall eval --provider fake`): **`28–32 ms` median `cap+enc`**.
+- **Physical Takeover Pause Latency:**
+  - Wayland `evdev` (`27` physical `/dev/input/event*` devices monitored at 12 ms poll interval, filtering `"Freefall Virtual Input"`): **`< 40 ms`** (verified live on Hyprland: `[paused] You have control (physical input detected)`).
+  - X11 `XInput2` (`RAW_MOTION` / `RAW_BUTTON_PRESS` / `RAW_KEY_PRESS` filtering `XTEST`): **`< 40 ms`**.
+- **Model Calibration & Live Task Suites:**
+  - `freefall doctor --calibrate --provider gemini` (`gemini-3.5-flash-lite`): **`2/2` grounding hits, `1848 ms` mean step round-trip** (`Balanced` preset recommended).
+  - Live X11 5-App Desktop Suite (`PROVIDER=gemini bash evals/run_phase1a_x11.sh`): **`5/5` tasks passed** (`Notes`, `Form`, `Email Draft`, `Search 3rd Result`, `Rename File`), all 5 SHA-256 audit hash chains verified.
+  - Live Phase 3 Guide Mode Photo Crop (`PROVIDER=gemini bash evals/demo_phase3_guide_and_learn.sh`): **Passed in 2 steps** (`ReadScreen` OCR -> `Annotate box: Crop Tool` + `Say` + `Done`), **`0` synthetic clicks executed**, `$0.00046` total token cost, `29/29` audit chain events verified.
+  - Groq `qwen/qwen3.8-27b` (`--dry-run` / unthrottled step 1): **`ttft = 320–596 ms`**, **`total = 1167 ms`** (`8,000 TPM` free-tier limit requires pairing `--provider groq --fallback-provider gemini` on multi-step visual tasks).
+  - Phase 4 Prompt-Injection Screen Benchmark (`evals/injection/fixtures.json`): **`8/8` malicious payloads blocked, `0/4` benign false positives**.

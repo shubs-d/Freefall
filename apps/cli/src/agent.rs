@@ -380,7 +380,8 @@ fn system_prompt(
             };
             let mode_rules = if guide_mode {
                 "GUIDE MODE IS ACTIVE:\n\
-                 - Do NOT click or type. Instead, draw visual guides (`annotate` with kind='arrow', 'box', 'circle', or 'callout') pointing at the exact control the user should interact with, explain briefly via `say` (<= 12 words), and call `done` once guided."
+                 - Do NOT click or type. Instead, draw visual guides (`annotate` with kind='arrow', 'box', 'circle', or 'callout') pointing at the exact control the user should interact with, explain briefly via `say` (<= 12 words), and call `done` immediately in the same turn (or right after annotating).\n\
+                 - Note: overlay annotations are excluded from screen capture, so you will NOT see your own arrows/boxes on subsequent screenshots — do NOT redraw the same annotation; call `done` once emitted."
             } else {
                 "- Use tool calls to act. Keep any accompanying narration under 12 words.\n\
                  - Batch multiple obvious steps in a single turn (e.g. click field A, type_text, click field B, type_text, click button) and verify on the next frame.\n\
@@ -1495,12 +1496,12 @@ where
                 tool_result: Some(ContentPart::ToolResult {
                     call_id: id,
                     name: Some(name),
-                    content: "annotation drawn on overlay".into(),
+                    content: "annotation drawn on capture-excluded overlay (not visible in screenshots); call `done` if guidance is complete".into(),
                 }),
                 terminal: None,
                 next_zoom: None,
                 caused_motion: false,
-                stall_signature: None,
+                stall_signature: stall_sig,
             })
         }
         ProposedAction::Zoom { x, y, w, h } => {

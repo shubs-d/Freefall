@@ -1007,8 +1007,8 @@ dependencies = [
  "freefall-overlay",
  "freefall-policy",
  "freefall-types",
+ "serde",
  "thiserror 2.0.21",
- "tracing",
  "windows",
 ]
 

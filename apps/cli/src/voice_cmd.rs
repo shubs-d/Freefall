@@ -133,6 +133,8 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
             fixture: None,
             audit_dir: None,
             external_bus: None,
+            external_gate: None,
+            out_timings: None,
         })
         .await?;
         return Ok(());
@@ -320,6 +322,8 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
                             fixture: None,
                             audit_dir: None,
                             external_bus: Some((session_id, Arc::clone(&bus))),
+                            external_gate: None,
+                            out_timings: None,
                         };
                         active_task = Some((session_id, tokio::spawn(run::exec(run_args))));
                     }
@@ -409,6 +413,8 @@ async fn handle_idle_voice_event(
                 fixture: None,
                 audit_dir: None,
                 external_bus: Some((SessionId::new(), Arc::clone(shared_bus))),
+                external_gate: None,
+                out_timings: None,
             })
             .await;
 

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-artifacts:
+    name: Build Release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cli_bin: freefall
+            archive_name: freefall-cli-linux-x86_64.tar.gz
+          - os: windows-latest
+            cli_bin: freefall.exe
+            archive_name: freefall-cli-windows-x86_64.zip
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: oven-sh/setup-bun@v2
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Build CLI release binary
+        run: cargo build --release --locked -p freefall-cli
+      - name: Build Desktop Frontend & Tauri Bundle
+        working-directory: apps/desktop
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+      - name: Package CLI archive & SHA-256 checksum
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp "target/release/${{ matrix.cli_bin }}" dist-release/
+          cp LICENSE README.md dist-release/
+          cp -r profiles dist-release/
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            tar -czf "${{ matrix.archive_name }}" -C dist-release .
+          else
+            (cd dist-release && 7z a "../${{ matrix.archive_name }}" .)
+          fi
+          sha256sum "${{ matrix.archive_name }}" > "${{ matrix.archive_name }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: |
+            ${{ matrix.archive_name }}
+            ${{ matrix.archive_name }}.sha256

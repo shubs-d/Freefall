@@ -10,7 +10,7 @@ env:
 
 jobs:
   check:
-    name: Rust (${{ matrix.os }})
+    name: Rust & Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -22,25 +22,43 @@ jobs:
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
+      - uses: oven-sh/setup-bun@v2
       - uses: Swatinem/rust-cache@v2
-      - name: Install Linux X11 test dependencies
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+      - name: Install Linux audio, X11, and Tauri WebKit2GTK dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb python3-tk
-      - name: Check formatting
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb python3-tk libasound2-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Check Rust formatting
         run: cargo fmt --all -- --check
-      - name: Clippy
+      - name: Clippy (core workspace)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
+      - name: Test (core workspace)
         run: cargo test --workspace --locked
-      - name: Build
-        run: cargo build --workspace --locked
-      # Tauri desktop build & UI checks are added in Phase 1b.
+      - name: Build CLI & Eval smoke
+        run: |
+          cargo build --workspace --locked
+          cargo run -p freefall-cli --locked -- eval --provider fake
+      - name: Build Desktop Frontend (React + TypeScript)
+        working-directory: apps/desktop
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy Desktop Tauri Backend
+        run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --locked -- -D warnings
 
   supply-chain:
     name: Supply chain (cargo-deny)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install ALSA headers for cargo-deny metadata
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check

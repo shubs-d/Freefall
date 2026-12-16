@@ -1,12 +1,15 @@
 [package]
 name = "freefall-platform-windows"
-description = "Windows platform backend for Freefall (Per-Monitor V2 DPI, GDI/DXGI capture, SendInput tagged injection, WH_MOUSE_LL/WH_KEYBOARD_LL takeover, layered WDA_EXCLUDEFROMCAPTURE overlay, UIPI checks)."
+description = "Windows platform backend for Freefall (Per-Monitor V2 DPI, GDI virtual-screen capture, SendInput tagged injection, WH_MOUSE_LL/WH_KEYBOARD_LL takeover, layered WDA_EXCLUDEFROMCAPTURE overlay, UI Automation, UIPI checks)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+serde.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 freefall-capture.workspace = true
@@ -16,15 +19,16 @@ freefall-overlay.workspace = true
 freefall-policy.workspace = true
 freefall-types.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
-    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
