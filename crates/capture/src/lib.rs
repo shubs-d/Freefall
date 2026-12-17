@@ -36,6 +36,8 @@ pub enum CaptureError {
 pub struct ActiveWindowInfo {
     pub app: Option<String>,
     pub title: Option<String>,
+    /// True on Windows when the foreground window belongs to an elevated (UIPI) process.
+    pub is_elevated: bool,
 }
 
 /// Raw RGBA capture frame from a platform backend.

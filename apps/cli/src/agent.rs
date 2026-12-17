@@ -1284,7 +1284,7 @@ where
         focused_app: fresh_win.app.clone(),
         focused_title: fresh_win.title,
         focused_is_password_field: snap.focused_is_password(),
-        focused_is_elevated: is_foreground_elevated(),
+        focused_is_elevated: fresh_win.is_elevated,
         protected_rects: opts.protected_rects.clone(),
     };
     let action_ref = ActionRef {
@@ -1904,16 +1904,6 @@ pub fn focus_desktop_window(target: &str) -> String {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn is_foreground_elevated() -> bool {
-    freefall_platform_windows::is_foreground_window_elevated()
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_foreground_elevated() -> bool {
-    false
-}
-
 fn compact_messages(history: &[(Message, bool)], keep_images: usize) -> Vec<Message> {
     let total_img_msgs = history.iter().filter(|(_, has_img)| *has_img).count();
     let drop_before = total_img_msgs.saturating_sub(keep_images);
@@ -1991,6 +1981,7 @@ mod tests {
             ActiveWindowInfo {
                 app: Some("notes".into()),
                 title: Some("Notes".into()),
+                is_elevated: false,
             }
         }
     }

@@ -175,6 +175,10 @@ impl CaptureBackend for X11Capture {
                 .map(ToOwned::to_owned)
         });
 
-        ActiveWindowInfo { app, title }
+        ActiveWindowInfo {
+            app,
+            title,
+            is_elevated: false,
+        }
     }
 }

@@ -103,6 +103,7 @@ impl CaptureBackend for WaylandCapture {
         ActiveWindowInfo {
             app: (!win.class.is_empty()).then_some(win.class),
             title: (!win.title.is_empty()).then_some(win.title),
+            is_elevated: false,
         }
     }
 }

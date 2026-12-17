@@ -174,7 +174,11 @@ impl CaptureBackend for WinCapture {
                 let _ = CloseHandle(proc_h);
             }
 
-            ActiveWindowInfo { app, title }
+            ActiveWindowInfo {
+                app,
+                title,
+                is_elevated: crate::dpi_uipi::is_foreground_window_elevated(),
+            }
         }
     }
 }

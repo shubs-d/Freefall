@@ -61,6 +61,7 @@ impl CaptureBackend for SyntheticDesktop {
         ActiveWindowInfo {
             app: Some("eval-app".into()),
             title: Some("Freefall Eval Bench".into()),
+            is_elevated: false,
         }
     }
 }
