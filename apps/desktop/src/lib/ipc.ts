@@ -142,12 +142,19 @@ const mockHandlers: Record<string, Handler> = {
   get_runtime_snapshot: (): RuntimeSnapshot => ({
     status: "idle",
     voice_listening: false,
+    voice_stage: "idle",
+    voice_partial: "",
+    voice_muted: false,
     caption: "Ready",
     last_outcome: null,
     events: [],
     timings: []
   }),
   toggle_voice_listener: () => false,
+  start_voice_mode: () => true,
+  stop_voice_mode: () => false,
+  set_voice_muted: ({ muted }) => Boolean(muted),
+  clear_activity_log: () => undefined,
   list_notes: (): NoteDto[] => notes,
   save_note: ({ app, content }) => {
     const idx = notes.findIndex((n) => n.app === app);

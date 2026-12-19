@@ -39,6 +39,9 @@ export interface StepTiming {
 export interface RuntimeSnapshot {
   status: "idle" | "running" | "paused" | "stopped";
   voice_listening: boolean;
+  voice_stage?: "idle" | "listening" | "hearing" | "processing" | "muted";
+  voice_partial?: string;
+  voice_muted?: boolean;
   caption: string;
   last_outcome: string | null;
   events: string[];

@@ -7,6 +7,7 @@ import { CONFIRMATION_EXAMPLES } from "../mock/data";
 import { useFreefall, type SurfaceId } from "../store/freefall";
 import { useSettings } from "../store/settings";
 import { LogoMark } from "../components/brand/logo";
+import { ActivityLogPanel } from "../components/command-bar/activity-log-panel";
 import { CommandBar, SummonHint } from "../components/command-bar/command-bar";
 import { OnboardingWizard } from "../components/onboarding/onboarding-wizard";
 import { DesktopOverlay } from "../components/overlay/desktop-overlay";
@@ -177,9 +178,9 @@ export function ShowcaseShell() {
         )}
 
         <LayoutGroup>
-          {/* Surface A: Floating Command Bar */}
+          {/* Surface A: Floating Command Bar + Continuous Live Activity Log */}
           {surface === "command" && (
-            <div className="relative z-20 flex h-full w-full flex-col items-center justify-start pt-[14vh]">
+            <div className="relative z-20 flex h-full w-full flex-col items-center justify-start gap-4 px-4 pt-[7vh]">
               <AnimatePresence mode="wait">
                 {commandOpen ? (
                   <CommandBar key="cmd-bar" onClose={() => setCommandOpen(false)} />
@@ -187,6 +188,7 @@ export function ShowcaseShell() {
                   <SummonHint key="summon" combo={hotkeys.summon} onSummon={() => setCommandOpen(true)} />
                 )}
               </AnimatePresence>
+              <ActivityLogPanel />
             </div>
           )}
 

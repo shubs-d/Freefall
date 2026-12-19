@@ -19,6 +19,7 @@ use freefall_types::{ActuationGate, EventKind, GateState, SessionId, StopReason}
 use freefall_voice::{LiveVoiceHandle, VadConfig, VoiceOutput, start_live_voice};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tauri::menu::{Menu, MenuItem};
@@ -35,6 +36,9 @@ struct SharedDesktopState {
     events: Mutex<Vec<String>>,
     timings: Arc<Mutex<Vec<StepTiming>>>,
     voice_handle: Mutex<Option<LiveVoiceHandle>>,
+    voice_stage: Mutex<String>,
+    voice_partial: Mutex<String>,
+    voice_muted: Arc<AtomicBool>,
 }
 
 impl Default for SharedDesktopState {
@@ -49,6 +53,9 @@ impl Default for SharedDesktopState {
             events: Mutex::new(Vec::new()),
             timings: Arc::new(Mutex::new(Vec::new())),
             voice_handle: Mutex::new(None),
+            voice_stage: Mutex::new("idle".into()),
+            voice_partial: Mutex::new(String::new()),
+            voice_muted: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -94,6 +101,9 @@ struct ProfileSummary {
 struct RuntimeSnapshot {
     status: String,
     voice_listening: bool,
+    voice_stage: String,
+    voice_partial: String,
+    voice_muted: bool,
     caption: String,
     last_outcome: Option<String>,
     events: Vec<String>,
@@ -306,8 +316,11 @@ fn launch_background_task(
         *s = Some(session);
     }
     if let Ok(mut ev) = shared.events.lock() {
-        ev.clear();
-        ev.push(format!("Task started: {prompt}"));
+        ev.push(format!("[command] {prompt}"));
+        if ev.len() > 400 {
+            let drain = ev.len() - 400;
+            ev.drain(0..drain);
+        }
     }
     if let Ok(mut t) = shared.timings.lock() {
         t.clear();
@@ -480,6 +493,23 @@ fn get_runtime_snapshot(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Run
         .lock()
         .map(|g| g.is_some())
         .unwrap_or(false);
+    let voice_muted = state.voice_muted.load(Ordering::Relaxed);
+    let voice_stage = if !voice_listening {
+        "idle".to_owned()
+    } else if voice_muted {
+        "muted".to_owned()
+    } else {
+        state
+            .voice_stage
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| "listening".into())
+    };
+    let voice_partial = state
+        .voice_partial
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
     let caption = state
         .caption
         .lock()
@@ -492,6 +522,9 @@ fn get_runtime_snapshot(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Run
     RuntimeSnapshot {
         status: status.to_owned(),
         voice_listening,
+        voice_stage,
+        voice_partial,
+        voice_muted,
         caption,
         last_outcome,
         events,
@@ -499,17 +532,26 @@ fn get_runtime_snapshot(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Run
     }
 }
 
-#[tauri::command]
-async fn toggle_voice_listener(
-    state: tauri::State<'_, Arc<SharedDesktopState>>,
-    provider: String,
+fn push_desktop_event(shared: &SharedDesktopState, line: String) {
+    if let Ok(mut list) = shared.events.lock() {
+        list.push(line);
+        if list.len() > 400 {
+            let drain = list.len() - 400;
+            list.drain(0..drain);
+        }
+    }
+}
+
+fn start_voice_inner(
+    shared: Arc<SharedDesktopState>,
+    provider: &str,
     guide: bool,
 ) -> Result<bool, String> {
     {
-        let mut slot = state.voice_handle.lock().map_err(|e| e.to_string())?;
-        if let Some(existing) = slot.take() {
-            existing.stop();
-            return Ok(false);
+        let slot = shared.voice_handle.lock().map_err(|e| e.to_string())?;
+        if slot.is_some() {
+            shared.voice_muted.store(false, Ordering::Relaxed);
+            return Ok(true);
         }
     }
 
@@ -522,64 +564,166 @@ async fn toggle_voice_listener(
         VadConfig::default(),
         true,
         None,
-        Arc::clone(&state.bus),
+        Arc::clone(&shared.bus),
         voice_session,
         None,
     )
     .map_err(|e| e.to_string())?;
 
-    if let Ok(mut slot) = state.voice_handle.lock() {
+    if let Ok(mut slot) = shared.voice_handle.lock() {
         *slot = Some(handle);
     }
+    shared.voice_muted.store(false, Ordering::Relaxed);
+    if let Ok(mut st) = shared.voice_stage.lock() {
+        *st = "listening".into();
+    }
+    if let Ok(mut p) = shared.voice_partial.lock() {
+        p.clear();
+    }
+    push_desktop_event(&shared, "[system] Voice Mode started (hands-free)".into());
 
-    let shared = Arc::clone(&state);
-    let prov = parse_provider(&provider);
+    let prov = parse_provider(provider);
     let preset = cfg.preset;
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            if shared.voice_muted.load(Ordering::Relaxed) {
+                continue;
+            }
             let text = match ev {
-                VoiceOutput::Final { text, .. } => text,
+                VoiceOutput::SpeechStarted(_) => {
+                    if let Ok(mut st) = shared.voice_stage.lock() {
+                        *st = "hearing".into();
+                    }
+                    continue;
+                }
                 VoiceOutput::Partial { text, .. } => {
-                    if let Ok(mut list) = shared.events.lock() {
-                        list.push(format!("[voice partial] {text}"));
+                    if let Ok(mut st) = shared.voice_stage.lock() {
+                        *st = "processing".into();
+                    }
+                    if let Ok(mut p) = shared.voice_partial.lock() {
+                        *p = text.clone();
                     }
                     continue;
                 }
-                VoiceOutput::SpeechStarted(_) => continue,
+                VoiceOutput::Final { text, .. } => {
+                    if let Ok(mut st) = shared.voice_stage.lock() {
+                        *st = "listening".into();
+                    }
+                    if let Ok(mut p) = shared.voice_partial.lock() {
+                        p.clear();
+                    }
+                    text
+                }
             };
-            {
-                let trimmed = text.trim().to_owned();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let already_running = shared.running.lock().map(|g| *g).unwrap_or(false);
-                if already_running {
-                    if let Ok(s) = shared.active_session.lock()
-                        && let Some(sid) = *s
-                    {
-                        shared.bus.publish(
-                            sid,
-                            EventKind::UserInterrupt {
-                                text: trimmed.clone(),
-                            },
-                        );
-                    }
-                } else {
-                    let _ = launch_background_task(
-                        Arc::clone(&shared),
-                        trimmed,
-                        prov,
-                        None,
-                        preset,
-                        guide,
-                        false,
+            let trimmed = text.trim().to_owned();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let already_running = shared.running.lock().map(|g| *g).unwrap_or(false);
+            if already_running {
+                if let Ok(s) = shared.active_session.lock()
+                    && let Some(sid) = *s
+                {
+                    shared.bus.publish(
+                        sid,
+                        EventKind::UserInterrupt {
+                            text: trimmed.clone(),
+                        },
                     );
                 }
+            } else {
+                let _ = launch_background_task(
+                    Arc::clone(&shared),
+                    trimmed,
+                    prov,
+                    None,
+                    preset,
+                    guide,
+                    false,
+                );
             }
+        }
+        if let Ok(mut st) = shared.voice_stage.lock() {
+            *st = "idle".into();
         }
     });
 
     Ok(true)
+}
+
+fn stop_voice_inner(shared: &SharedDesktopState) -> Result<bool, String> {
+    let mut slot = shared.voice_handle.lock().map_err(|e| e.to_string())?;
+    if let Some(existing) = slot.take() {
+        existing.stop();
+        push_desktop_event(shared, "[system] Voice Mode stopped".into());
+    }
+    shared.voice_muted.store(false, Ordering::Relaxed);
+    if let Ok(mut st) = shared.voice_stage.lock() {
+        *st = "idle".into();
+    }
+    if let Ok(mut p) = shared.voice_partial.lock() {
+        p.clear();
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+async fn start_voice_mode(
+    state: tauri::State<'_, Arc<SharedDesktopState>>,
+    provider: String,
+    guide: bool,
+) -> Result<bool, String> {
+    start_voice_inner(Arc::clone(&state), &provider, guide)
+}
+
+#[tauri::command]
+fn stop_voice_mode(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Result<bool, String> {
+    stop_voice_inner(&state)
+}
+
+#[tauri::command]
+fn set_voice_muted(
+    state: tauri::State<'_, Arc<SharedDesktopState>>,
+    muted: bool,
+) -> Result<bool, String> {
+    state.voice_muted.store(muted, Ordering::Relaxed);
+    if muted && let Ok(mut p) = state.voice_partial.lock() {
+        p.clear();
+    }
+    push_desktop_event(
+        &state,
+        if muted {
+            "[system] Voice Mode muted".into()
+        } else {
+            "[system] Voice Mode unmuted".into()
+        },
+    );
+    Ok(muted)
+}
+
+#[tauri::command]
+fn clear_activity_log(state: tauri::State<'_, Arc<SharedDesktopState>>) {
+    if let Ok(mut ev) = state.events.lock() {
+        ev.clear();
+    }
+}
+
+#[tauri::command]
+async fn toggle_voice_listener(
+    state: tauri::State<'_, Arc<SharedDesktopState>>,
+    provider: String,
+    guide: bool,
+) -> Result<bool, String> {
+    let active = state
+        .voice_handle
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    if active {
+        stop_voice_inner(&state)
+    } else {
+        start_voice_inner(Arc::clone(&state), &provider, guide)
+    }
 }
 
 #[tauri::command]
@@ -769,6 +913,10 @@ fn main() {
             stop_task,
             get_runtime_snapshot,
             toggle_voice_listener,
+            start_voice_mode,
+            stop_voice_mode,
+            set_voice_muted,
+            clear_activity_log,
             list_notes,
             save_note,
             delete_note,

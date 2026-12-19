@@ -17,13 +17,16 @@ export type SurfaceId = "command" | "overlay" | "safety" | "onboarding" | "contr
 export type ThemePref = "dark" | "light" | "system";
 export type Preset = "careful" | "balanced" | "fast";
 export type VoiceMode = "ptt" | "handsfree";
+export type VoiceStage = "idle" | "listening" | "hearing" | "processing" | "muted";
 export type AgentStatus = "idle" | "listening" | "thinking" | "acting" | "paused" | "done" | "stopped";
 export type SceneId = "files" | "photos";
 
 export interface LogEntry {
   id: number;
   t: number; // ms since run start
+  clock: string; // HH:MM:SS
   kind: "intent" | "action" | "policy" | "verify" | "user" | "system";
+  category: "commands" | "actions" | "system";
   text: string;
   detail?: string;
 }
@@ -85,11 +88,24 @@ export function providerArgForModel(m: ModelOption): string {
   return "openai_compat";
 }
 
-function classifyBackendEvent(line: string): LogEntry["kind"] {
-  if (line.startsWith("[policy:")) return "policy";
-  if (line.startsWith("[act]")) return "action";
-  if (line.startsWith("[narration]")) return "intent";
-  if (line.startsWith("[takeover]") || line.startsWith("[steering]") || line.startsWith("[voice")) return "user";
+function classifyBackendEvent(line: string): { kind: LogEntry["kind"]; category: LogEntry["category"] } {
+  if (line.startsWith("[command]") || line.startsWith("[steering]") || line.startsWith("[voice")) {
+    return { kind: "user", category: "commands" };
+  }
+  if (line.startsWith("[policy:")) return { kind: "policy", category: "actions" };
+  if (line.startsWith("[act]")) return { kind: "action", category: "actions" };
+  if (line.startsWith("[narration]")) return { kind: "intent", category: "actions" };
+  if (line.startsWith("[takeover]")) return { kind: "user", category: "system" };
+  return { kind: "system", category: "system" };
+}
+
+function nowClock(): string {
+  return new Date().toTimeString().slice(0, 8);
+}
+
+function categoryForKind(kind: LogEntry["kind"]): LogEntry["category"] {
+  if (kind === "user") return "commands";
+  if (kind === "action" || kind === "intent" || kind === "policy" || kind === "verify") return "actions";
   return "system";
 }
 
@@ -109,6 +125,9 @@ export interface FreefallState {
   guideMode: boolean;
   voiceMode: VoiceMode;
   listening: boolean;
+  voiceStage: VoiceStage;
+  voicePartial: string;
+  voiceMuted: boolean;
   modelId: string;
   // Runtime
   status: AgentStatus;
@@ -149,6 +168,10 @@ export interface FreefallState {
   startDemo: (scene: SceneId, prompt?: string) => void;
   simulateVoice: () => void;
   cancelVoice: () => void;
+  startVoiceMode: () => void;
+  stopVoiceMode: () => void;
+  toggleVoiceMute: () => void;
+  clearLog: () => void;
   pause: () => void;
   resume: () => void;
   stop: (reason?: string) => void;
@@ -194,8 +217,16 @@ export const useFreefall = create<FreefallState>((set, get) => {
   };
 
   const log = (kind: LogEntry["kind"], text: string, detail?: string) => {
-    const entry: LogEntry = { id: ++logSeq, t: Date.now() - runStartedAt, kind, text, detail };
-    set((s) => ({ log: [...s.log.slice(-40), entry] }));
+    const entry: LogEntry = {
+      id: ++logSeq,
+      t: runStartedAt ? Date.now() - runStartedAt : 0,
+      clock: nowClock(),
+      kind,
+      category: categoryForKind(kind),
+      text,
+      detail
+    };
+    set((s) => ({ log: [...s.log.slice(-200), entry] }));
   };
 
   const tick = (action: boolean) => {
@@ -341,6 +372,9 @@ export const useFreefall = create<FreefallState>((set, get) => {
     guideMode: false,
     voiceMode: "ptt",
     listening: false,
+    voiceStage: "idle",
+    voicePartial: "",
+    voiceMuted: false,
     modelId: MODELS[0].id,
     status: "idle",
     resumeStatus: null,
@@ -440,16 +474,24 @@ export const useFreefall = create<FreefallState>((set, get) => {
         const takeover =
           snap.status === "paused" && snap.events.some((line) => line.includes("[takeover]"));
 
-        const mappedLog: LogEntry[] = snap.events.map((text, idx) => ({
-          id: idx + 1,
-          t: idx * 250,
-          kind: classifyBackendEvent(text),
-          text
-        }));
+        const mappedLog: LogEntry[] = snap.events.map((text, idx) => {
+          const { kind, category } = classifyBackendEvent(text);
+          return {
+            id: idx + 1,
+            t: idx * 250,
+            clock: nowClock(),
+            kind,
+            category,
+            text
+          };
+        });
 
         set({
           status: mappedStatus,
           listening: snap.voice_listening,
+          voiceStage: snap.voice_stage ?? (snap.voice_listening ? "listening" : "idle"),
+          voicePartial: snap.voice_partial ?? "",
+          voiceMuted: snap.voice_muted ?? false,
           caption: snap.caption || "Ready",
           lastOutcome: snap.last_outcome,
           takeover,
@@ -531,14 +573,12 @@ export const useFreefall = create<FreefallState>((set, get) => {
 
       const token = ++runToken;
       runStartedAt = Date.now();
-      logSeq = 0;
       set({
         scene,
         guideMode: scene === "photos" ? true : get().guideMode,
         files: freshFiles(),
         annotations: [],
         cursorTarget: null,
-        log: [],
         telemetry: EMPTY_TELEMETRY,
         takeover: false,
         resumeStatus: null,
@@ -555,50 +595,96 @@ export const useFreefall = create<FreefallState>((set, get) => {
       });
     },
 
-    simulateVoice: () => {
+    startVoiceMode: () => {
       if (getIpcMode() === "tauri") {
         const model = selectModel(get());
-        void ipc<boolean>("toggle_voice_listener", {
+        set({ listening: true, voiceStage: "listening", voiceMuted: false, voicePartial: "", lastError: null });
+        void ipc<boolean>("start_voice_mode", {
           provider: providerArgForModel(model),
           guide: get().guideMode
         })
-          .then((active) => set({ listening: active, lastError: null }))
-          .catch((err) => set({ lastError: `Voice listener error: ${String(err)}`, listening: false }));
+          .then((active) =>
+            set({
+              listening: active,
+              voiceStage: active ? "listening" : "idle",
+              lastError: null
+            })
+          )
+          .catch((err) =>
+            set({
+              lastError: `Voice Mode error: ${String(err)}`,
+              listening: false,
+              voiceStage: "idle"
+            })
+          );
         return;
       }
 
       const token = ++voiceToken;
-      set({ listening: true, draft: "", commandOpen: true });
+      set({
+        listening: true,
+        voiceMode: "handsfree",
+        voiceStage: "listening",
+        voiceMuted: false,
+        voicePartial: "",
+        commandOpen: true
+      });
+      log("system", "Voice Mode started (hands-free)");
       const words = VOICE_TRANSCRIPT.split(" ");
+      setTimeout(() => {
+        if (token !== voiceToken || get().voiceMuted) return;
+        set({ voiceStage: "hearing" });
+      }, 300);
       words.forEach((_, i) => {
         setTimeout(() => {
-          if (token !== voiceToken) return;
-          set({ draft: words.slice(0, i + 1).join(" ") });
-        }, 260 * (i + 1));
+          if (token !== voiceToken || get().voiceMuted) return;
+          set({ voiceStage: "processing", voicePartial: words.slice(0, i + 1).join(" ") });
+        }, 280 * (i + 1) + 200);
       });
       setTimeout(() => {
-        if (token !== voiceToken) return;
-        set({ draft: VOICE_FINAL, listening: false });
-      }, 260 * (words.length + 1) + 200);
-      setTimeout(() => {
-        if (token !== voiceToken) return;
-        get().submitCommand(VOICE_FINAL);
-      }, 260 * (words.length + 1) + 1100);
+        if (token !== voiceToken || get().voiceMuted) return;
+        set({ voicePartial: VOICE_FINAL, voiceStage: "listening" });
+        log("user", VOICE_FINAL, "voice");
+      }, 280 * (words.length + 1) + 450);
+    },
+
+    stopVoiceMode: () => {
+      voiceToken++;
+      if (getIpcMode() === "tauri") {
+        void ipc<boolean>("stop_voice_mode").catch(() => {});
+      } else if (get().listening) {
+        log("system", "Voice Mode stopped");
+      }
+      set({ listening: false, voiceStage: "idle", voicePartial: "", voiceMuted: false });
+    },
+
+    toggleVoiceMute: () => {
+      const next = !get().voiceMuted;
+      if (getIpcMode() === "tauri") {
+        void ipc<boolean>("set_voice_muted", { muted: next }).catch(() => {});
+      } else {
+        log("system", next ? "Voice Mode muted" : "Voice Mode unmuted");
+      }
+      set({
+        voiceMuted: next,
+        voiceStage: next ? "muted" : get().listening ? "listening" : "idle",
+        voicePartial: next ? "" : get().voicePartial
+      });
+    },
+
+    clearLog: () => {
+      if (getIpcMode() === "tauri") {
+        void ipc<void>("clear_activity_log").catch(() => {});
+      }
+      set({ log: [] });
+    },
+
+    simulateVoice: () => {
+      get().startVoiceMode();
     },
 
     cancelVoice: () => {
-      if (getIpcMode() === "tauri") {
-        if (get().listening) {
-          const model = selectModel(get());
-          void ipc<boolean>("toggle_voice_listener", {
-            provider: providerArgForModel(model),
-            guide: get().guideMode
-          }).then((active) => set({ listening: active }));
-        }
-        return;
-      }
-      voiceToken++;
-      set({ listening: false });
+      get().stopVoiceMode();
     },
 
     pause: () => {
