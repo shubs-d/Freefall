@@ -21,10 +21,12 @@ jobs:
         include:
           - os: ubuntu-latest
             cli_bin: freefall
-            archive_name: freefall-cli-linux-x86_64.tar.gz
+            desktop_bin: freefall-desktop
+            archive_name: freefall-linux-x86_64.tar.gz
           - os: windows-latest
             cli_bin: freefall.exe
-            archive_name: freefall-cli-windows-x86_64.zip
+            desktop_bin: freefall-desktop.exe
+            archive_name: freefall-windows-x86_64.zip
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -46,11 +48,12 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           cargo build --release --locked --manifest-path src-tauri/Cargo.toml
-      - name: Package CLI archive & SHA-256 checksum
+      - name: Package CLI & Desktop archive & SHA-256 checksum
         shell: bash
         run: |
           mkdir -p dist-release
           cp "target/release/${{ matrix.cli_bin }}" dist-release/
+          cp "apps/desktop/src-tauri/target/release/${{ matrix.desktop_bin }}" dist-release/
           cp LICENSE README.md dist-release/
           cp -r profiles dist-release/
           if [[ "${{ runner.os }}" == "Linux" ]]; then
