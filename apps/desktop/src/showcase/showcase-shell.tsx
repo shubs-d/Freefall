@@ -17,12 +17,18 @@ import { Button } from "../components/ui/button";
 import { Badge, Kbd } from "../components/ui/primitives";
 import { MockDesktop } from "./mock-desktop";
 
-const SURFACES: { id: SurfaceId; label: string; icon: typeof Command }[] = [
+const PREVIEW_SURFACES: { id: SurfaceId; label: string; icon: typeof Command }[] = [
   { id: "command", label: "Command Bar", icon: Command },
   { id: "overlay", label: "Overlay & Guide", icon: Eye },
   { id: "safety", label: "Safety Card", icon: ShieldAlert },
   { id: "onboarding", label: "Onboarding", icon: Sparkles },
   { id: "control", label: "Control Center", icon: SlidersHorizontal }
+];
+
+const LIVE_SURFACES: { id: SurfaceId; label: string; icon: typeof Command }[] = [
+  { id: "command", label: "Command", icon: Command },
+  { id: "control", label: "Settings", icon: SlidersHorizontal },
+  { id: "onboarding", label: "Setup", icon: Sparkles }
 ];
 
 /**
@@ -117,8 +123,8 @@ export function ShowcaseShell() {
           <Badge tone={isLive ? "success" : "neutral"}>{isLive ? "Live Rust" : "UI Preview"}</Badge>
         </div>
 
-        <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Surface switcher">
-          {SURFACES.map((s) => {
+        <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Navigation">
+          {(isLive ? LIVE_SURFACES : PREVIEW_SURFACES).map((s) => {
             const Icon = s.icon;
             const active = surface === s.id;
             return (

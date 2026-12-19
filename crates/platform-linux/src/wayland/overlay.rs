@@ -6,10 +6,12 @@
 //! to inactive mode without crashing.
 
 use crate::wayland::capture::query_hypr_screen_size;
-use freefall_overlay::{OverlayBackend, OverlayError, OverlayScene, render_bgra};
+use freefall_overlay::{OverlayBackend, OverlayError, OverlayScene, render_bgra_scaled};
+use serde::Deserialize;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
+use std::process::Command;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
@@ -37,9 +39,56 @@ struct LayerShellClient {
     _pool: wl_shm_pool::WlShmPool,
     buffer: wl_buffer::WlBuffer,
     shm_file: File,
-    width: u32,
-    height: u32,
+    logical_width: u32,
+    logical_height: u32,
+    phys_width: u32,
+    phys_height: u32,
+    scale: i32,
+    top_margin: f32,
     visible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct HyprMonitorMetrics {
+    #[serde(default)]
+    focused: bool,
+    #[serde(default)]
+    reserved: [i32; 4],
+    #[serde(default)]
+    scale: f32,
+}
+
+/// Queries the focused Hyprland monitor for Waybar top inset (`reserved[1] + 12px`,
+/// fallback `44px`) and integer HiDPI buffer scale (`1..=4`).
+fn query_hypr_monitor_layout() -> (f32, i32) {
+    let Ok(out) = Command::new("hyprctl").args(["monitors", "-j"]).output() else {
+        return (44.0, 1);
+    };
+    if !out.status.success() {
+        return (44.0, 1);
+    }
+    let Ok(monitors) = serde_json::from_slice::<Vec<HyprMonitorMetrics>>(&out.stdout) else {
+        return (44.0, 1);
+    };
+    let Some(m) = monitors
+        .iter()
+        .find(|m| m.focused)
+        .or_else(|| monitors.first())
+    else {
+        return (44.0, 1);
+    };
+    let top_inset = m.reserved[1].max(0) as f32;
+    let top_margin = if top_inset > 0.0 {
+        (top_inset + 12.0).max(36.0)
+    } else {
+        44.0
+    };
+    let scale = if m.scale.is_finite() && m.scale >= 1.0 {
+        m.scale.ceil().clamp(1.0, 4.0) as i32
+    } else {
+        1
+    };
+    (top_margin, scale)
 }
 
 #[derive(Default)]
@@ -120,29 +169,36 @@ impl LayerShellClient {
             .roundtrip(&mut state)
             .map_err(|e| OverlayError::Backend(e.to_string()))?;
 
-        let width = if state.cfg_width > 0 {
+        let (top_margin, scale) = query_hypr_monitor_layout();
+        let logical_width = if state.cfg_width > 0 {
             state.cfg_width
         } else {
             def_w
         };
-        let height = if state.cfg_height > 0 {
+        let logical_height = if state.cfg_height > 0 {
             state.cfg_height
         } else {
             def_h
         };
-        let byte_len = (width * height * 4) as usize;
+        let phys_width = logical_width * (scale as u32);
+        let phys_height = logical_height * (scale as u32);
+        let byte_len = (phys_width * phys_height * 4) as usize;
         let shm_file =
             tempfile::tempfile().map_err(|e| OverlayError::Backend(format!("shm file: {e}")))?;
         shm_file
             .set_len(byte_len as u64)
             .map_err(|e| OverlayError::Backend(format!("shm len: {e}")))?;
 
+        if scale > 1 {
+            surface.set_buffer_scale(scale);
+        }
+
         let pool = shm.create_pool(shm_file.as_fd(), byte_len as i32, &qh, ());
         let buffer = pool.create_buffer(
             0,
-            width as i32,
-            height as i32,
-            (width * 4) as i32,
+            phys_width as i32,
+            phys_height as i32,
+            (phys_width * 4) as i32,
             wl_shm::Format::Argb8888,
             &qh,
             (),
@@ -157,8 +213,12 @@ impl LayerShellClient {
             _pool: pool,
             buffer,
             shm_file,
-            width,
-            height,
+            logical_width,
+            logical_height,
+            phys_width,
+            phys_height,
+            scale,
+            top_margin,
             visible: false,
         })
     }
@@ -166,11 +226,21 @@ impl LayerShellClient {
 
 impl OverlayBackend for WaylandOverlay {
     fn present(&mut self, scene: &OverlayScene) -> Result<(), OverlayError> {
+        if scene.is_empty() {
+            return self.hide();
+        }
         let Some(ref mut c) = self.inner else {
             return Ok(());
         };
         let _ = c.queue.dispatch_pending(&mut c.state);
-        let (bgra, _) = render_bgra(scene, c.width, c.height);
+        let margin = scene.top_margin.unwrap_or(c.top_margin);
+        let (bgra, _) = render_bgra_scaled(
+            scene,
+            c.logical_width,
+            c.logical_height,
+            c.scale as f32,
+            margin,
+        );
         c.shm_file
             .seek(SeekFrom::Start(0))
             .map_err(|e| OverlayError::Backend(e.to_string()))?;
@@ -180,7 +250,7 @@ impl OverlayBackend for WaylandOverlay {
 
         c.surface.attach(Some(&c.buffer), 0, 0);
         c.surface
-            .damage_buffer(0, 0, c.width as i32, c.height as i32);
+            .damage_buffer(0, 0, c.phys_width as i32, c.phys_height as i32);
         c.surface.commit();
         c.conn
             .flush()
@@ -198,7 +268,7 @@ impl OverlayBackend for WaylandOverlay {
         }
         // Write fully transparent bytes (zeroed) and roundtrip so the compositor
         // presents a clear frame before `zwlr_screencopy` / `grim` captures the screen.
-        let zeroed = vec![0u8; (c.width * c.height * 4) as usize];
+        let zeroed = vec![0u8; (c.phys_width * c.phys_height * 4) as usize];
         c.shm_file
             .seek(SeekFrom::Start(0))
             .map_err(|e| OverlayError::Backend(e.to_string()))?;
@@ -207,7 +277,7 @@ impl OverlayBackend for WaylandOverlay {
             .map_err(|e| OverlayError::Backend(e.to_string()))?;
         c.surface.attach(Some(&c.buffer), 0, 0);
         c.surface
-            .damage_buffer(0, 0, c.width as i32, c.height as i32);
+            .damage_buffer(0, 0, c.phys_width as i32, c.phys_height as i32);
         c.surface.commit();
         c.queue
             .roundtrip(&mut c.state)

@@ -216,12 +216,12 @@ function VoicePane() {
   const { voice, setVoice } = useSettings();
   const voiceMode = useFreefall((s) => s.voiceMode);
   const setVoiceMode = useFreefall((s) => s.setVoiceMode);
-  const [level, setLevel] = useState(24);
+  const doctor = useFreefall((s) => s.doctor);
+  const listening = useFreefall((s) => s.listening);
+  const voiceStage = useFreefall((s) => s.voiceStage);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setLevel(14 + Math.round(Math.random() * 58)), 160);
-    return () => window.clearInterval(id);
-  }, []);
+  const detectedMic = doctor?.microphone ?? voice.mic;
+  const detectedWhisper = doctor?.local_whisper ?? "No local Whisper binary detected";
 
   return (
     <div className="space-y-5">
@@ -230,28 +230,24 @@ function VoicePane() {
         <p className="mt-0.5 text-xs text-fg-muted">Local Whisper by default with live VAD, partial-transcript speculation, and optional TTS.</p>
       </div>
 
-      <Section title="Microphone & Input Meter">
-        <div className="space-y-3">
-          <div>
-            <label className="ff-label mb-1 block">Input Device</label>
-            <Select value={voice.mic} onChange={(e) => setVoice({ mic: e.target.value })}>
-              <option>Built-in Mic (PipeWire)</option>
-              <option>USB Condenser Mic (ALSA)</option>
-              <option>Bluetooth Headset (Hands-Free)</option>
-            </Select>
-          </div>
-          <div>
-            <div className="mb-1 flex items-center justify-between text-2xs text-fg-subtle">
-              <span>Live input level</span>
-              <span className="ff-num font-mono">{level}%</span>
-            </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-fg/10">
-              <div
-                className="h-full rounded-full bg-accent transition-all duration-150"
-                style={{ width: `${level}%` }}
-              />
-            </div>
-          </div>
+      <Section title="Microphone & Local STT Status">
+        <div className="divide-y divide-line">
+          <Row label="Active Input Device" hint="Detected automatically via PipeWire / ALSA / WASAPI">
+            <Badge tone={doctor?.microphone ? "success" : "neutral"} mono>
+              {detectedMic}
+            </Badge>
+          </Row>
+          <Row label="Local STT Backend" hint="Runs 100% offline on your machine">
+            <Badge tone={doctor?.local_whisper ? "success" : "warning"} mono>
+              {detectedWhisper}
+            </Badge>
+          </Row>
+          <Row label="Live Voice State" hint="Start or stop hands-free listening from the Command Bar">
+            <Badge tone={listening ? "accent" : "neutral"}>
+              <StatusDot tone={listening ? "accent" : "neutral"} pulse={listening} />
+              {listening ? voiceStage : "idle"}
+            </Badge>
+          </Row>
         </div>
       </Section>
 

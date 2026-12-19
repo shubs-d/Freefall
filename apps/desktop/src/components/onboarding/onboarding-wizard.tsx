@@ -16,7 +16,7 @@ import {
   Sparkles
 } from "lucide-react";
 import { useState } from "react";
-import { ipc, type ConnectionTest, type LocalModel } from "../../lib/ipc";
+import { getIpcMode, ipc, type ConnectionTest, type LocalModel } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import { MOCK_DOCTOR, WINDOWS_READINESS } from "../../mock/data";
 import { useFreefall } from "../../store/freefall";
@@ -37,6 +37,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const setSurface = useFreefall((s) => s.setSurface);
   const setModel = useFreefall((s) => s.setModel);
   const doctor = useFreefall((s) => s.doctor) ?? MOCK_DOCTOR;
+  const isLive = getIpcMode() === "tauri";
 
   // Step 2: OS preview toggle (Linux / Windows)
   const [osView, setOsView] = useState<"linux" | "windows">("linux");
@@ -232,16 +233,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
                   <h2 className="text-base font-semibold text-fg">System readiness check</h2>
                   <p className="mt-0.5 text-xs text-fg-muted">Verifying capture, input isolation, keychain, and mic permissions.</p>
                 </div>
-                <Segmented<"linux" | "windows">
-                  size="sm"
-                  label="Preview OS checks"
-                  value={osView}
-                  onValueChange={setOsView}
-                  options={[
-                    { value: "linux", label: "Linux" },
-                    { value: "windows", label: "Windows" }
-                  ]}
-                />
+                {!isLive && (
+                  <Segmented<"linux" | "windows">
+                    size="sm"
+                    label="Preview OS checks"
+                    value={osView}
+                    onValueChange={setOsView}
+                    options={[
+                      { value: "linux", label: "Linux" },
+                      { value: "windows", label: "Windows" }
+                    ]}
+                  />
+                )}
               </div>
 
               <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
@@ -440,32 +443,52 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/30 bg-accent/10 text-accent-ink">
                 <Sparkles className="h-6 w-6" />
               </span>
-              <h2 className="mt-4 text-lg font-semibold text-fg">Try a zero-risk guided demo</h2>
+              <h2 className="mt-4 text-lg font-semibold text-fg">
+                {isLive ? "Freefall is ready" : "Try a zero-risk guided demo"}
+              </h2>
               <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-fg-muted">
-                Watch the ghost cursor move, see live captions in the status pill, and test pausing or stopping mid-task before letting Freefall touch your real apps.
+                {isLive
+                  ? "Type a command or click Voice Mode from the Command Bar. Move your mouse or press Esc twice at any moment to stop immediately."
+                  : "Watch the ghost cursor move, see live captions in the status pill, and test pausing or stopping mid-task before letting Freefall touch your real apps."}
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-                <Button
-                  size="lg"
-                  variant="accent"
-                  onClick={() => {
-                    setSurface("overlay");
-                    startDemo("files", "Rename report.pdf to Q4-report.pdf");
-                  }}
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  Launch Safe Demo
-                </Button>
-                <Button
-                  size="lg"
-                  variant="secondary"
-                  onClick={() => {
-                    setSurface("overlay");
-                    startDemo("photos", "Show me how to crop this photo");
-                  }}
-                >
-                  Try Guide Mode Demo
-                </Button>
+                {isLive ? (
+                  <Button
+                    size="lg"
+                    variant="accent"
+                    onClick={() => {
+                      void ipc("acknowledge_first_run").catch(() => {});
+                      onComplete();
+                    }}
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    Open Command Bar
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      size="lg"
+                      variant="accent"
+                      onClick={() => {
+                        setSurface("overlay");
+                        startDemo("files", "Rename report.pdf to Q4-report.pdf");
+                      }}
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Launch Safe Demo
+                    </Button>
+                    <Button
+                      size="lg"
+                      variant="secondary"
+                      onClick={() => {
+                        setSurface("overlay");
+                        startDemo("photos", "Show me how to crop this photo");
+                      }}
+                    >
+                      Try Guide Mode Demo
+                    </Button>
+                  </>
+                )}
               </div>
             </motion.div>
           )}

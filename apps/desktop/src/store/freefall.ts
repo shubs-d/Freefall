@@ -521,7 +521,7 @@ export const useFreefall = create<FreefallState>((set, get) => {
 
       if (getIpcMode() === "tauri") {
         const s = get();
-        set({ draft: "", lastError: null, surface: "overlay" });
+        set({ draft: "", lastError: null });
         if (s.status === "acting" || s.status === "thinking") {
           void ipc<void>("steer_task", { text: prompt }).catch((err) =>
             set({ lastError: `Steer failed: ${String(err)}` })

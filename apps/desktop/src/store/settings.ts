@@ -88,6 +88,14 @@ export const useSettings = create<SettingsState>((set, get) => {
         allowApps: cfg.allow_apps,
         denyApps: cfg.deny_apps,
         webTools: cfg.allow_web_tools,
+        redactions: cfg.redact_rects.map((r, idx) => ({
+          id: `cfg-${idx}`,
+          label: `Region ${idx + 1}`,
+          x: Math.max(0, Math.min(95, Math.round((r.x / 1920) * 100))),
+          y: Math.max(0, Math.min(95, Math.round((r.y / 1080) * 100))),
+          w: Math.max(5, Math.min(100, Math.round((r.w / 1920) * 100))),
+          h: Math.max(5, Math.min(100, Math.round((r.h / 1080) * 100)))
+        })),
         budgets: {
           maxSteps: cfg.max_steps,
           maxMinutes: Math.max(1, Math.round(cfg.max_wall_secs / 60)),
