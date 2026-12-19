@@ -11,8 +11,9 @@ use freefall_app::doctor::{DoctorReport, collect_report};
 use freefall_app::run::{self, BackendArg, RunArgs};
 use freefall_app::voice_cmd::{SttModeArg, build_stt_engine};
 use freefall_core::{
-    AppNotesStore, AppPaths, Config, EventBus, KeyStore, OsKeychain, Preset, RedactionRectConfig,
-    Secret, load_profiles_from_dir, read_verified, verify_chain,
+    AppNotesStore, AppPaths, Config, EnvironmentDetector, EnvironmentProfile, EventBus, KeyStore,
+    OsKeychain, Preset, RedactionRectConfig, ResolvedEnvironment, Secret, load_profiles_from_dir,
+    read_verified, verify_chain,
 };
 use freefall_types::{ActuationGate, EventKind, GateState, SessionId, StopReason};
 use freefall_voice::{LiveVoiceHandle, VadConfig, VoiceOutput, start_live_voice};
@@ -672,6 +673,29 @@ fn load_audit_timeline(path: String) -> Result<Vec<AuditTimelineItem>, String> {
 }
 
 #[tauri::command]
+fn get_environment_profile(preferred_id: Option<String>) -> ResolvedEnvironment {
+    run::resolve_host_environment(preferred_id.as_deref(), Some("Ctrl+Shift+Space"))
+}
+
+#[tauri::command]
+fn list_builtin_environments() -> Vec<EnvironmentProfile> {
+    EnvironmentDetector::builtin_profiles()
+}
+
+#[tauri::command]
+fn save_environment_override(profile: EnvironmentProfile) -> Result<String, String> {
+    let paths = AppPaths::detect().map_err(|e| e.to_string())?;
+    let path = paths.environment_override_file();
+    profile.save_to_path(&path).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn preview_environment_prompt(profile: EnvironmentProfile) -> String {
+    profile.render_for_prompt()
+}
+
+#[tauri::command]
 fn delete_all_audits() -> Result<usize, String> {
     let dir = AppPaths::detect().map_err(|e| e.to_string())?.audit_dir();
     let mut removed = 0usize;
@@ -751,6 +775,10 @@ fn main() {
             list_audit_sessions,
             load_audit_timeline,
             delete_all_audits,
+            get_environment_profile,
+            list_builtin_environments,
+            save_environment_override,
+            preview_environment_prompt,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

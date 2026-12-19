@@ -1,0 +1,47 @@
+schema_version: 1
+id: linux-generic
+display_name: "Linux · Generic Desktop"
+
+window_manager:
+  style: floating
+  has_titlebars: true
+  focus_follows_mouse: false
+
+clipboard:
+  copy: "Ctrl+C"
+  paste: "Ctrl+V"
+  cut: "Ctrl+X"
+  terminal_paste: "Ctrl+Shift+V"
+  select_all: "Ctrl+A"
+
+navigation:
+  launcher: "Super"
+  close_window: "Alt+F4"
+  switch_window: "Alt+Tab"
+  focus_directions:
+    left: ""
+    right: ""
+    up: ""
+    down: ""
+  workspace_switch: "Ctrl+Alt+Left/Right"
+  toggle_fullscreen: "F11"
+  toggle_float: ""
+
+apps:
+  - name: "Terminal"
+    category: "terminal"
+    launch_shortcut: "Ctrl+Alt+T"
+    launch_command: "x-terminal-emulator"
+    notes: "Paste with Ctrl+Shift+V."
+
+restricted_shortcuts:
+  - keys: "Ctrl+Alt+Delete"
+    reason: "Triggers session logout or reboot"
+    policy_action: "confirm"
+  - keys: "Super+L"
+    reason: "Locks the desktop session"
+    policy_action: "deny"
+
+custom_instructions:
+  - "Prefer keyboard shortcuts over clicking small chrome buttons."
+  - "Use Ctrl+Shift+V inside terminals and Ctrl+V in standard GUI apps."

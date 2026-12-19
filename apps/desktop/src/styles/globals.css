@@ -1,0 +1,159 @@
+/* Fonts are bundled locally (no CDN): the desktop app must make zero network
+   requests except to the user's configured model endpoints. */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ------------------------------------------------------------------------ */
+/* Design tokens                                                             */
+/* ------------------------------------------------------------------------ */
+@layer base {
+  :root {
+    color-scheme: light;
+
+    /* Surfaces */
+    --ff-bg: 248 249 250;          /* #F8F9FA crisp off-white */
+    --ff-surface: 255 255 255;     /* #FFFFFF cards */
+    --ff-elevated: 255 255 255;
+    --ff-sunken: 241 243 245;
+
+    /* Text */
+    --ff-fg: 15 23 42;
+    --ff-fg-muted: 71 85 105;
+    --ff-fg-subtle: 120 132 150;
+
+    /* Accent: fills/rings use #06B6D4; text uses a deeper ink for AA contrast */
+    --ff-accent: 6 182 212;
+    --ff-accent-ink: 14 116 144;
+
+    /* Semantic */
+    --ff-success: 5 150 105;
+    --ff-warning: 217 119 6;
+    --ff-danger: 220 38 38;
+
+    /* Lines & glass */
+    --ff-line: rgba(15, 23, 42, 0.08);
+    --ff-line-strong: rgba(15, 23, 42, 0.14);
+    --ff-glass: rgba(255, 255, 255, 0.8);
+
+    /* Elevation */
+    --ff-shadow-pop: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px -12px rgba(15, 23, 42, 0.18);
+    --ff-shadow-glass: 0 0 0 1px rgba(15, 23, 42, 0.04), 0 24px 64px -20px rgba(15, 23, 42, 0.28),
+      0 4px 12px -4px rgba(15, 23, 42, 0.08);
+    --ff-shadow-window: 0 0 0 1px rgba(15, 23, 42, 0.06), 0 40px 80px -24px rgba(15, 23, 42, 0.3);
+
+    /* Mock desktop wallpaper (showcase only) */
+    --ff-wallpaper: radial-gradient(1200px 600px at 15% 10%, rgba(6, 182, 212, 0.1), transparent 60%),
+      radial-gradient(900px 600px at 90% 90%, rgba(15, 23, 42, 0.08), transparent 60%),
+      linear-gradient(180deg, #eef1f4 0%, #e5e9ee 100%);
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    --ff-bg: 11 13 16;             /* #0B0D10 deep obsidian */
+    --ff-surface: 19 22 28;        /* #13161C elevated slate */
+    --ff-elevated: 26 30 38;
+    --ff-sunken: 7 9 11;
+
+    --ff-fg: 236 239 244;
+    --ff-fg-muted: 152 160 174;
+    --ff-fg-subtle: 98 106 120;
+
+    --ff-accent: 34 211 238;       /* #22D3EE electric cyan */
+    --ff-accent-ink: 34 211 238;
+
+    --ff-success: 16 185 129;      /* #10B981 */
+    --ff-warning: 245 158 11;      /* #F59E0B */
+    --ff-danger: 239 68 68;        /* #EF4444 */
+
+    --ff-line: rgba(255, 255, 255, 0.08);
+    --ff-line-strong: rgba(255, 255, 255, 0.14);
+    --ff-glass: rgba(19, 22, 28, 0.78);
+
+    --ff-shadow-pop: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+    --ff-shadow-glass: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 32px 80px -24px rgba(0, 0, 0, 0.75),
+      0 0 0 1px rgba(0, 0, 0, 0.4);
+    --ff-shadow-window: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 48px 96px -32px rgba(0, 0, 0, 0.8),
+      0 0 0 1px rgba(0, 0, 0, 0.5);
+
+    --ff-wallpaper: radial-gradient(1200px 700px at 12% 0%, rgba(34, 211, 238, 0.07), transparent 60%),
+      radial-gradient(1000px 700px at 100% 100%, rgba(16, 185, 129, 0.04), transparent 60%),
+      linear-gradient(180deg, #0e1116 0%, #0a0c0f 100%);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-bg font-sans text-fg antialiased;
+    font-feature-settings: "cv11", "ss01", "ss03";
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: rgb(var(--ff-accent) / 0.28);
+  }
+
+  :focus-visible {
+    outline: none;
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Component-level utilities                                                  */
+/* ------------------------------------------------------------------------ */
+@layer components {
+  .ff-glass {
+    background: var(--ff-glass);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid var(--ff-line);
+  }
+
+  .ff-card {
+    @apply rounded-xl border border-line bg-surface;
+  }
+
+  .ff-focus {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 focus-visible:ring-offset-0;
+  }
+
+  .ff-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ff-wallpaper {
+    background: var(--ff-wallpaper);
+  }
+
+  .ff-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ff-line-strong) transparent;
+  }
+
+  .ff-label {
+    @apply text-2xs font-medium uppercase tracking-[0.08em] text-fg-subtle;
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Motion: honour the OS-level reduced-motion preference everywhere.         */
+/* Framer Motion is additionally wrapped in <MotionConfig reducedMotion="user">. */
+/* ------------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

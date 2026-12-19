@@ -4,9 +4,14 @@
 #[cfg(target_os = "linux")]
 pub mod a11y;
 #[cfg(target_os = "linux")]
+pub mod introspect;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod x11;
+
+#[cfg(target_os = "linux")]
+pub use introspect::HyprlandIntrospector;
 
 #[cfg(target_os = "linux")]
 mod unified {

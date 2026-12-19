@@ -1,0 +1,60 @@
+schema_version: 1
+id: windows
+display_name: "Windows 10/11"
+
+window_manager:
+  style: floating
+  has_titlebars: true
+  focus_follows_mouse: false
+
+clipboard:
+  copy: "Ctrl+C"
+  paste: "Ctrl+V"
+  cut: "Ctrl+X"
+  terminal_paste: "Ctrl+Shift+V"
+  select_all: "Ctrl+A"
+
+navigation:
+  launcher: "Super"
+  close_window: "Alt+F4"
+  switch_window: "Alt+Tab"
+  focus_directions:
+    left: "Super+Left"
+    right: "Super+Right"
+    up: "Super+Up"
+    down: "Super+Down"
+  workspace_switch: "Ctrl+Super+Left/Right"
+  toggle_fullscreen: "F11"
+  toggle_float: ""
+
+apps:
+  - name: "File Explorer"
+    category: "files"
+    launch_shortcut: "Super+E"
+    launch_command: "explorer.exe"
+    notes: "Rename with F2; address bar with Alt+D."
+  - name: "Terminal"
+    category: "terminal"
+    launch_shortcut: ""
+    launch_command: "wt.exe"
+    notes: "Windows Terminal; paste with Ctrl+Shift+V."
+  - name: "Notepad"
+    category: "editor"
+    launch_shortcut: ""
+    launch_command: "notepad.exe"
+    notes: "Save with Ctrl+S."
+
+restricted_shortcuts:
+  - keys: "Ctrl+Alt+Delete"
+    reason: "Triggers Windows Secure Attention Sequence"
+    policy_action: "deny"
+  - keys: "Super+L"
+    reason: "Locks the Windows session"
+    policy_action: "deny"
+  - keys: "Super+X"
+    reason: "Opens Power User / Admin menu"
+    policy_action: "confirm"
+
+custom_instructions:
+  - "Use Alt+F4 to close focused windows and Super key to open Start search."
+  - "If an elevated (Administrator) UAC window takes focus, stop and hand off to the user."

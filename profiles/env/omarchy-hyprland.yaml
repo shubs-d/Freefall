@@ -1,0 +1,75 @@
+schema_version: 1
+id: omarchy-hyprland
+display_name: "Omarchy · Hyprland (Wayland)"
+
+window_manager:
+  style: tiling
+  has_titlebars: false
+  focus_follows_mouse: true
+
+clipboard:
+  copy: "Super+C"
+  paste: "Super+V"
+  cut: "Super+X"
+  terminal_paste: "Super+V"
+  select_all: "Ctrl+A"
+
+navigation:
+  launcher: "Super+Space"
+  close_window: "Super+W"
+  switch_window: "Alt+Tab"
+  focus_directions:
+    left: "Super+Left"
+    right: "Super+Right"
+    up: "Super+Up"
+    down: "Super+Down"
+  workspace_switch: "Super+1..0"
+  toggle_fullscreen: "Super+F"
+  toggle_float: "Super+T"
+
+apps:
+  - name: "Terminal"
+    category: "terminal"
+    launch_shortcut: "Super+Return"
+    launch_command: "xdg-terminal-exec"
+    notes: "Use Super+V to paste; never send Ctrl+C to copy."
+  - name: "Browser"
+    category: "browser"
+    launch_shortcut: "Super+Shift+B"
+    launch_command: "omarchy-launch-browser"
+    notes: "Primary web browser."
+  - name: "File Manager"
+    category: "files"
+    launch_shortcut: "Super+Shift+F"
+    launch_command: "uwsm-app -- nautilus --new-window"
+    notes: "Rename with F2; address bar with Ctrl+L."
+  - name: "Editor"
+    category: "editor"
+    launch_shortcut: "Super+Shift+N"
+    launch_command: "omarchy-launch-editor"
+    notes: "Default Omarchy text/code editor."
+  - name: "Activity Monitor"
+    category: "system"
+    launch_shortcut: "Super+Shift+T"
+    launch_command: "omarchy-launch-tui btop"
+    notes: "Terminal system monitor."
+
+restricted_shortcuts:
+  - keys: "Ctrl+Alt+Delete"
+    reason: "Closes all open windows immediately"
+    policy_action: "deny"
+  - keys: "Super+Escape"
+    reason: "Opens Omarchy power/lock menu"
+    policy_action: "confirm"
+  - keys: "Super+Ctrl+L"
+    reason: "Locks the desktop session and blocks agent perception"
+    policy_action: "deny"
+  - keys: "Super+Shift+/"
+    reason: "Opens password manager (credential boundary)"
+    policy_action: "deny"
+
+custom_instructions:
+  - "Windows are tiled without titlebars or close buttons; always use Super+W to close and Super+Arrows to switch focus."
+  - "Use Super+C / Super+V for copy and paste universally (including inside terminals)."
+  - "Prefer the listed launch shortcuts or Super+Space launcher over hunting for desktop icons."
+  - "Check the active window class and workspace in the per-frame context before issuing shortcuts."

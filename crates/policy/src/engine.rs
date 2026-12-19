@@ -19,6 +19,50 @@ pub struct ActionContext {
     pub protected_rects: Vec<Rect<CapturePx>>,
 }
 
+/// A shortcut rule ingested from the active EnvironmentProfile (never modifiable by the model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestrictedShortcutRule {
+    pub keys: String,
+    pub reason: String,
+    /// `true` = deny immediately; `false` = pause and require explicit user confirmation.
+    pub deny: bool,
+}
+
+/// Normalizes a shortcut combo into a canonical lowercase form with sorted modifiers
+/// (`SUPER+CTRL+L`, `Ctrl+Super+l`, `Meta+Control+L` -> `"ctrl+super+l"`).
+pub fn normalize_shortcut_combo(combo: &str) -> String {
+    let mut mods = std::collections::BTreeSet::new();
+    let mut keys = Vec::new();
+    for raw in combo.split('+') {
+        let tok = raw.trim().to_ascii_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.as_str() {
+            "ctrl" | "control" => {
+                mods.insert("ctrl");
+            }
+            "alt" | "mod1" => {
+                mods.insert("alt");
+            }
+            "shift" => {
+                mods.insert("shift");
+            }
+            "super" | "meta" | "win" | "windows" | "mod4" | "cmd" | "command" => {
+                mods.insert("super");
+            }
+            "del" | "delete" => keys.push("delete".to_owned()),
+            "esc" | "escape" => keys.push("escape".to_owned()),
+            "ret" | "return" | "enter" => keys.push("return".to_owned()),
+            "slash" => keys.push("/".to_owned()),
+            other => keys.push(other.to_owned()),
+        }
+    }
+    let mut out: Vec<String> = mods.into_iter().map(str::to_owned).collect();
+    out.extend(keys);
+    out.join("+")
+}
+
 /// User-configurable policy rules (loaded from `Config.safety`; never modifiable by the model).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +75,8 @@ pub struct PolicyRules {
     pub deny_apps: Vec<String>,
     /// Whether `web_fetch` / `web_search` is permitted by user config.
     pub allow_web_tools: bool,
+    /// Restricted desktop shortcuts ingested from the active `EnvironmentProfile`.
+    pub restricted_shortcuts: Vec<RestrictedShortcutRule>,
 }
 
 /// An action cleared by [`PolicyEngine`] (or confirmed by the physical user).
@@ -351,6 +397,31 @@ impl PolicyEngine {
                 }
             }
             ProposedAction::PressKey { combo } => {
+                let normalized = normalize_shortcut_combo(combo);
+                if let Some(rule) = self
+                    .rules
+                    .restricted_shortcuts
+                    .iter()
+                    .find(|r| normalize_shortcut_combo(&r.keys) == normalized)
+                {
+                    if rule.deny {
+                        return PolicyOutcome::Deny {
+                            reason: format!(
+                                "restricted shortcut '{combo}' blocked by environment policy: {}",
+                                rule.reason
+                            ),
+                        };
+                    }
+                    let reason = format!(
+                        "restricted shortcut '{combo}' requires confirmation: {}",
+                        rule.reason
+                    );
+                    return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
+                        proposal: action,
+                        risk: RiskClass::Sensitive,
+                        reason,
+                    });
+                }
                 let c = combo.to_ascii_lowercase();
                 if in_terminal && (c == "return" || c == "enter") {
                     return PolicyOutcome::NeedsConfirmation(PendingConfirmation {
@@ -570,6 +641,94 @@ mod tests {
         assert!(matches!(
             engine.evaluate(type_cmd, &term_ctx),
             PolicyOutcome::NeedsConfirmation(_)
+        ));
+    }
+
+    #[test]
+    fn blocks_and_confirms_omarchy_restricted_shortcuts_case_insensitively() {
+        let rules = PolicyRules {
+            restricted_shortcuts: vec![
+                RestrictedShortcutRule {
+                    keys: "Super+Ctrl+L".into(),
+                    reason: "Locks the desktop session".into(),
+                    deny: true,
+                },
+                RestrictedShortcutRule {
+                    keys: "Ctrl+Alt+Delete".into(),
+                    reason: "Closes all open windows".into(),
+                    deny: true,
+                },
+                RestrictedShortcutRule {
+                    keys: "Super+Escape".into(),
+                    reason: "Opens Omarchy power menu".into(),
+                    deny: false,
+                },
+                RestrictedShortcutRule {
+                    keys: "Super+Shift+/".into(),
+                    reason: "Opens password manager".into(),
+                    deny: true,
+                },
+            ],
+            ..PolicyRules::default()
+        };
+        let engine = PolicyEngine::with_rules(rules);
+        let ctx = ActionContext::default();
+
+        // Case-insensitive and modifier-order-independent match: SUPER+CTRL+L == Ctrl+Super+l
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "SUPER+CTRL+L".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "ctrl+meta+l".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "Ctrl+Alt+Del".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::Deny { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "super+esc".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::NeedsConfirmation(_)
+        ));
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "Shift+Super+Slash".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::Deny { .. }
+        ));
+        // Normal shortcut remains allowed
+        assert!(matches!(
+            engine.evaluate(
+                ProposedAction::PressKey {
+                    combo: "Super+W".into()
+                },
+                &ctx
+            ),
+            PolicyOutcome::Allow(_)
         ));
     }
 }

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/freefall-logo.png" alt="Freefall Logo" width="220" />
+
 # 🪂 Freefall
 
 **An open-source alternative to OpenAI's Skydive, bring-your-own-model computer-use agent.**

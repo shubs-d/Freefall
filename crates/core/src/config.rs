@@ -60,6 +60,12 @@ impl AppPaths {
     pub fn notes_dir(&self) -> PathBuf {
         self.data_dir.join("notes")
     }
+
+    /// User environment profile override file (`~/.config/freefall/environment.yaml` on Linux,
+    /// `%APPDATA%/freefall/environment.yaml` on Windows).
+    pub fn environment_override_file(&self) -> PathBuf {
+        self.config_dir.join("environment.yaml")
+    }
 }
 
 /// Performance/verification preset (Requirement R8).

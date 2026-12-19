@@ -5,10 +5,12 @@ use crate::ProviderArg;
 use crate::agent::{self, AgentOptions, RuntimeCtx, StepTiming};
 use clap::ValueEnum;
 use freefall_core::{
-    AppNotesStore, AppPaths, AuditWriter, BusRecvError, Config, EventBus, KeyStore, ModelProfile,
-    OsKeychain, Preset, load_profiles_from_dir, verify_chain,
+    AppNotesStore, AppPaths, AuditWriter, BusRecvError, Config, EnvironmentDetector, EventBus,
+    KeyStore, ModelProfile, OsKeychain, Preset, ResolvedEnvironment, RestrictedPolicyAction,
+    load_profiles_from_dir, verify_chain,
 };
-use freefall_policy::PolicyRules;
+use freefall_input::ClipboardShortcuts;
+use freefall_policy::{PolicyRules, RestrictedShortcutRule};
 use freefall_providers::{
     AnthropicProvider, Capabilities, EgressClient, EgressPolicy, FakeProvider, FallbackProvider,
     Fixture, GeminiProvider, JsonToolFallbackProvider, OpenAiCompatProvider, Provider,
@@ -319,6 +321,58 @@ fn build_provider(
     Ok((provider, args.dry_run))
 }
 
+/// Resolves the host's active `EnvironmentProfile` (built-in -> live WM introspection -> user YAML).
+pub fn resolve_host_environment(
+    preferred_id: Option<&str>,
+    configured_hotkey: Option<&str>,
+) -> ResolvedEnvironment {
+    let override_path = AppPaths::detect()
+        .ok()
+        .map(|p| p.environment_override_file());
+    #[cfg(target_os = "linux")]
+    {
+        let introspector = freefall_platform_linux::HyprlandIntrospector::new();
+        EnvironmentDetector::resolve(
+            preferred_id,
+            Some(&introspector),
+            override_path.as_deref(),
+            configured_hotkey,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let introspector = freefall_core::NoopIntrospector;
+        EnvironmentDetector::resolve(
+            preferred_id,
+            Some(&introspector),
+            override_path.as_deref(),
+            configured_hotkey,
+        )
+    }
+}
+
+fn env_restricted_rules(env: &ResolvedEnvironment) -> Vec<RestrictedShortcutRule> {
+    env.profile
+        .restricted_shortcuts
+        .iter()
+        .map(|r| RestrictedShortcutRule {
+            keys: r.keys.clone(),
+            reason: r.reason.clone(),
+            deny: r.policy_action == RestrictedPolicyAction::Deny,
+        })
+        .collect()
+}
+
+fn env_clipboard_shortcuts(opts: &AgentOptions) -> ClipboardShortcuts {
+    match &opts.env_profile {
+        Some(ep) => ClipboardShortcuts {
+            paste: ep.clipboard.paste.clone(),
+            terminal_paste: ep.clipboard.terminal_paste.clone(),
+        },
+        None => ClipboardShortcuts::default(),
+    }
+}
+
 pub async fn exec(args: RunArgs) -> Result<(), RunError> {
     let paths = AppPaths::detect()?;
     let cfg = Config::load_or_default(&paths.config_file())?;
@@ -357,6 +411,9 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         .or_else(|| profile.as_ref().map(|p| p.recommended_preset))
         .unwrap_or(cfg.preset);
 
+    let resolved_env = resolve_host_environment(None, Some("Ctrl+Shift+Space"));
+    let restricted_shortcuts = env_restricted_rules(&resolved_env);
+
     let opts = AgentOptions {
         prompt: args.prompt.clone(),
         preset,
@@ -369,6 +426,7 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
             allow_apps: cfg.safety.allow_apps.clone(),
             deny_apps: cfg.safety.deny_apps.clone(),
             allow_web_tools: cfg.egress.allow_web_tools,
+            restricted_shortcuts,
         },
         budget: cfg.budget.clone(),
         redact_rects,
@@ -377,6 +435,7 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         web_egress,
         tts: Some(narrator),
         profile,
+        env_profile: Some(resolved_env.profile),
     };
 
     let (session, bus, shared_bus_held) = match args.external_bus {
@@ -588,7 +647,8 @@ async fn run_platform_live(
     )
     .map_err(RunError::Platform)?;
 
-    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset));
+    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset))
+        .with_clipboard_shortcuts(env_clipboard_shortcuts(opts));
     let res = agent::run_live(provider, &capture, &mut actuator, &mut overlay, opts, rt).await;
     monitor.stop();
     Ok(res?)
@@ -616,7 +676,8 @@ async fn run_platform_live(
     let monitor = WinTakeoverMonitor::start(Arc::clone(&rt.gate), Arc::clone(&rt.bus), rt.session)
         .map_err(RunError::Platform)?;
 
-    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset));
+    let mut actuator = HumanActuator::new(input, agent::motion_for_preset(opts.preset))
+        .with_clipboard_shortcuts(env_clipboard_shortcuts(opts));
     let res = agent::run_live(provider, &capture, &mut actuator, &mut overlay, opts, rt).await;
     monitor.stop();
     Ok(res?)

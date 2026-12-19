@@ -36,6 +36,10 @@ pub struct DoctorReport {
     pub ollama_running: bool,
     pub lmstudio_running: bool,
     pub loaded_profiles: usize,
+    pub environment_id: String,
+    pub environment_name: String,
+    pub live_bindings_count: usize,
+    pub hotkey_collisions: Vec<String>,
 }
 
 #[cfg(target_os = "linux")]
@@ -149,6 +153,18 @@ pub async fn collect_report() -> Result<DoctorReport, Box<dyn std::error::Error 
         .map(|v| v.len())
         .unwrap_or(0);
 
+    let resolved_env = crate::run::resolve_host_environment(None, Some("Ctrl+Shift+Space"));
+    let hotkey_collisions = resolved_env
+        .collisions
+        .iter()
+        .map(|c| {
+            format!(
+                "{} conflicts with {} ({})",
+                c.configured_hotkey, c.conflicting_binding, c.description
+            )
+        })
+        .collect();
+
     Ok(DoctorReport {
         os_arch: format!("{}/{}", env::consts::OS, env::consts::ARCH),
         config_path: cfg_file.display().to_string(),
@@ -165,6 +181,10 @@ pub async fn collect_report() -> Result<DoctorReport, Box<dyn std::error::Error 
         ollama_running,
         lmstudio_running,
         loaded_profiles,
+        environment_id: resolved_env.profile.id,
+        environment_name: resolved_env.profile.display_name,
+        live_bindings_count: resolved_env.live_bindings_count,
+        hotkey_collisions,
     })
 }
 
@@ -190,6 +210,14 @@ pub async fn exec(
             }
         )?;
         writeln!(out, "  display session: {}", rep.display_backend)?;
+        writeln!(
+            out,
+            "  environment:     {} ({}) · {} live binding(s)",
+            rep.environment_name, rep.environment_id, rep.live_bindings_count
+        )?;
+        for col in &rep.hotkey_collisions {
+            writeln!(out, "  [!] hotkey collision: {col}")?;
+        }
         #[cfg(target_os = "linux")]
         {
             writeln!(

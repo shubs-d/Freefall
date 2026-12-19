@@ -4,6 +4,7 @@ pub mod audit;
 pub mod budget;
 pub mod bus;
 pub mod config;
+pub mod env_profile;
 pub mod keychain;
 pub mod notes;
 pub mod profiles;
@@ -18,6 +19,13 @@ pub use bus::{BusRecvError, CancellationTree, EventBus, Subscription};
 pub use config::{
     AppPaths, AuditConfig, BudgetConfig, Config, ConfigError, EgressConfig, Preset, ProviderConfig,
     RedactionRectConfig, SafetyConfig, VoiceConfig,
+};
+pub use env_profile::{
+    AppShortcut, ClipboardConfig, EnvProfileError, EnvironmentDetector, EnvironmentProfile,
+    EnvironmentProfileOverride, FocusDirections, HotkeyCollision, LiveBinding, NavigationConfig,
+    NoopIntrospector, PlatformIntrospector, ResolvedEnvironment, RestrictedPolicyAction,
+    RestrictedShortcut, WindowManagerConfig, WindowManagerStyle, WindowMetadata,
+    detect_hotkey_collisions, normalize_shortcut_keys,
 };
 pub use keychain::{KEYCHAIN_SERVICE, KeyStore, KeychainError, MemoryKeyStore, OsKeychain};
 pub use notes::{AppNoteEntry, AppNotesStore, NotesError, sanitize_app_slug};

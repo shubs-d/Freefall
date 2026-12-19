@@ -32,6 +32,44 @@ pub trait InputBackend: Send + std::fmt::Debug {
     ) -> Result<bool, InputError> {
         Ok(false)
     }
+
+    /// Paste text using an explicit environment-profile paste shortcut (e.g. `Super+V` on
+    /// Omarchy, `Ctrl+V` / `Ctrl+Shift+V` on Windows/GNOME). Defaults to
+    /// [`Self::paste_text_preserving_clipboard`].
+    fn paste_text_with_combo(&mut self, text: &str, paste_combo: &str) -> Result<bool, InputError> {
+        let in_terminal = paste_combo.to_ascii_lowercase().contains("shift");
+        self.paste_text_preserving_clipboard(text, in_terminal)
+    }
+}
+
+/// Environment-aware clipboard paste shortcuts (sourced from `EnvironmentProfile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardShortcuts {
+    pub paste: String,
+    pub terminal_paste: String,
+}
+
+impl Default for ClipboardShortcuts {
+    fn default() -> Self {
+        Self {
+            paste: "Ctrl+V".into(),
+            terminal_paste: "Ctrl+Shift+V".into(),
+        }
+    }
+}
+
+impl ClipboardShortcuts {
+    pub fn paste_combo(&self, in_terminal: bool) -> &str {
+        if in_terminal && !self.terminal_paste.trim().is_empty() {
+            &self.terminal_paste
+        } else if !self.paste.trim().is_empty() {
+            &self.paste
+        } else if in_terminal {
+            "Ctrl+Shift+V"
+        } else {
+            "Ctrl+V"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,11 +95,29 @@ impl Default for MotionConfig {
 pub struct HumanActuator<B: InputBackend> {
     backend: B,
     motion: MotionConfig,
+    clipboard: ClipboardShortcuts,
 }
 
 impl<B: InputBackend> HumanActuator<B> {
     pub fn new(backend: B, motion: MotionConfig) -> Self {
-        Self { backend, motion }
+        Self {
+            backend,
+            motion,
+            clipboard: ClipboardShortcuts::default(),
+        }
+    }
+
+    pub fn with_clipboard_shortcuts(mut self, clipboard: ClipboardShortcuts) -> Self {
+        self.clipboard = clipboard;
+        self
+    }
+
+    pub fn set_clipboard_shortcuts(&mut self, clipboard: ClipboardShortcuts) {
+        self.clipboard = clipboard;
+    }
+
+    pub fn clipboard_shortcuts(&self) -> &ClipboardShortcuts {
+        &self.clipboard
     }
 
     pub fn backend(&self) -> &B {
@@ -77,6 +133,18 @@ impl<B: InputBackend> HumanActuator<B> {
         &mut self,
         auth: &AuthorizedAction,
         gate: &ActuationGate,
+        on_cursor: impl FnMut(f64, f64),
+    ) -> Result<(), InputError> {
+        self.execute_in_context(auth, gate, false, on_cursor).await
+    }
+
+    /// Execute an [`AuthorizedAction`] with terminal-focus context so clipboard paste
+    /// uses `clipboard.terminal_paste` vs `clipboard.paste` from the active profile.
+    pub async fn execute_in_context(
+        &mut self,
+        auth: &AuthorizedAction,
+        gate: &ActuationGate,
+        in_terminal: bool,
         mut on_cursor: impl FnMut(f64, f64),
     ) -> Result<(), InputError> {
         let epoch = gate.begin_action()?;
@@ -144,8 +212,9 @@ impl<B: InputBackend> HumanActuator<B> {
             ProposedAction::TypeText { text } => {
                 let needs_paste = text.chars().count() > 48 || !text.is_ascii();
                 let pasted = if needs_paste {
+                    let paste_combo = self.clipboard.paste_combo(in_terminal).to_owned();
                     let _p = gate.permit(epoch)?;
-                    self.backend.paste_text_preserving_clipboard(text, false)?
+                    self.backend.paste_text_with_combo(text, &paste_combo)?
                 } else {
                     false
                 };
@@ -308,5 +377,76 @@ mod tests {
             .expect_err("paused");
         assert!(matches!(err, InputError::Gate(GateBlocked::Paused)));
         assert!(act.backend().typed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn clipboard_paste_uses_active_environment_profile_shortcuts() {
+        #[derive(Debug, Default)]
+        struct PasteRecorder {
+            combos: Vec<String>,
+        }
+        impl InputBackend for PasteRecorder {
+            fn pointer_position(&self) -> Result<(i32, i32), InputError> {
+                Ok((0, 0))
+            }
+            fn move_pointer(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn mouse_button(&mut self, _: MouseButton, _: bool) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn scroll(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn key_combo(&mut self, _: &str) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn type_text_char(&mut self, _: char) -> Result<(), InputError> {
+                Ok(())
+            }
+            fn paste_text_with_combo(
+                &mut self,
+                _text: &str,
+                paste_combo: &str,
+            ) -> Result<bool, InputError> {
+                self.combos.push(paste_combo.to_owned());
+                Ok(true)
+            }
+        }
+
+        let gate = ActuationGate::new();
+        let long_text = allow(ProposedAction::TypeText {
+            text:
+                "This is a long string exceeding forty-eight characters to trigger clipboard paste."
+                    .into(),
+        });
+
+        // Omarchy profile: Super+V everywhere (GUI & terminal)
+        let mut omarchy_act = HumanActuator::new(PasteRecorder::default(), MotionConfig::default())
+            .with_clipboard_shortcuts(ClipboardShortcuts {
+                paste: "Super+V".into(),
+                terminal_paste: "Super+V".into(),
+            });
+        omarchy_act
+            .execute_in_context(&long_text, &gate, false, |_, _| {})
+            .await
+            .expect("gui paste");
+        omarchy_act
+            .execute_in_context(&long_text, &gate, true, |_, _| {})
+            .await
+            .expect("term paste");
+        assert_eq!(omarchy_act.backend().combos, vec!["Super+V", "Super+V"]);
+
+        // Default Windows/GNOME profile: Ctrl+V in GUI, Ctrl+Shift+V in terminal
+        let mut default_act = HumanActuator::new(PasteRecorder::default(), MotionConfig::default());
+        default_act
+            .execute_in_context(&long_text, &gate, false, |_, _| {})
+            .await
+            .expect("gui paste");
+        default_act
+            .execute_in_context(&long_text, &gate, true, |_, _| {})
+            .await
+            .expect("term paste");
+        assert_eq!(default_act.backend().combos, vec!["Ctrl+V", "Ctrl+Shift+V"]);
     }
 }
