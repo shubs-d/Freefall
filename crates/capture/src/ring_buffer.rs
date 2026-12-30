@@ -154,9 +154,8 @@ impl VisionTransport for FilmstripTransport {
     }
 }
 
-/// Native live-session transport adapter for providers advertising `native_video: true`
-/// (e.g. Gemini Live Multimodal WebSocket sessions). Streams individual delta keyframes
-/// continuously rather than resending historical filmstrips.
+/// Latest-keyframe selection for providers advertising native video support.
+/// This selector does not establish a live video connection or send delta frames.
 #[derive(Debug, Clone, Default)]
 pub struct RealtimeTransport {
     pub target_fps: u8,

@@ -16,6 +16,7 @@ tauri-build = { version = "2.5.0", features = [] }
 [dependencies]
 freefall-cli = { path = "../../cli" }
 freefall-core = { path = "../../../crates/core" }
+freefall-providers = { path = "../../../crates/providers" }
 freefall-types = { path = "../../../crates/types" }
 freefall-voice = { path = "../../../crates/voice" }
 serde = { version = "1.0.230", features = ["derive"] }

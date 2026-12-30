@@ -2,7 +2,9 @@
 //! speculative partial-transcript prefetch (Requirement R3), and barge-in TTS.
 
 pub mod mic;
+mod resident;
 pub mod speculate;
+pub use resident::ResidentWhisper;
 pub mod stt;
 pub mod tts;
 pub mod vad;

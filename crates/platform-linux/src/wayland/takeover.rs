@@ -15,7 +15,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DOUBLE_ESC_WINDOW: Duration = Duration::from_millis(500);
-const STARTUP_SETTLE_WINDOW: Duration = Duration::from_millis(350);
 const MOTION_COALESCE_WINDOW: Duration = Duration::from_millis(150);
 
 #[derive(Debug)]
@@ -63,7 +62,6 @@ impl WaylandTakeoverMonitor {
         let handle = thread::Builder::new()
             .name("wayland-takeover".into())
             .spawn(move || {
-                let started_at = Instant::now();
                 let mut last_esc: Option<Instant> = None;
                 let mut last_motion: Option<Instant> = None;
 
@@ -75,9 +73,6 @@ impl WaylandTakeoverMonitor {
                         };
                         for ev in events {
                             saw_any = true;
-                            if started_at.elapsed() < STARTUP_SETTLE_WINDOW {
-                                continue;
-                            }
                             match ev.destructure() {
                                 EventSummary::RelativeAxis(_, _, val) if val.abs() >= 2 => {
                                     let now = Instant::now();
@@ -143,7 +138,7 @@ impl WaylandTakeoverMonitor {
                         }
                     }
                     if !saw_any {
-                        thread::sleep(Duration::from_millis(12));
+                        thread::park_timeout(Duration::from_millis(12));
                     }
                 }
             })
@@ -163,6 +158,7 @@ impl WaylandTakeoverMonitor {
     pub fn stop(mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }
@@ -172,6 +168,7 @@ impl Drop for WaylandTakeoverMonitor {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(h) = self.handle.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }

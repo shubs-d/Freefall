@@ -247,6 +247,7 @@ impl<B: InputBackend> HumanActuator<B> {
             | ProposedAction::Say { .. }
             | ProposedAction::AskUser { .. }
             | ProposedAction::Done { .. }
+            | ProposedAction::WorkspaceFile { .. }
             | ProposedAction::Fail { .. } => {}
         }
         Ok(())

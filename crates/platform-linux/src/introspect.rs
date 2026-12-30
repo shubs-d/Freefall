@@ -26,7 +26,7 @@ impl HyprlandIntrospector {
         std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
     }
 
-    fn run_hyprctl(&self, args: &[&str]) -> Option<String> {
+    pub fn command(&self, args: &[&str]) -> Option<String> {
         use std::io::Read;
         use std::sync::mpsc;
 
@@ -66,7 +66,7 @@ impl HyprlandIntrospector {
                         let _ = child.wait();
                         return None;
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(_) => {
                     let _ = child.kill();
@@ -104,7 +104,7 @@ impl PlatformIntrospector for HyprlandIntrospector {
         if !Self::is_available() {
             return Self::fallback_user_bindings();
         }
-        if let Some(json) = self.run_hyprctl(&["binds", "-j"]) {
+        if let Some(json) = self.command(&["binds", "-j"]) {
             let parsed = parse_hyprctl_binds_json(&json);
             if !parsed.is_empty() {
                 return parsed;
@@ -117,7 +117,7 @@ impl PlatformIntrospector for HyprlandIntrospector {
         if !Self::is_available() {
             return None;
         }
-        let json = self.run_hyprctl(&["activewindow", "-j"])?;
+        let json = self.command(&["activewindow", "-j"])?;
         parse_active_window_json(&json)
     }
 
@@ -125,7 +125,7 @@ impl PlatformIntrospector for HyprlandIntrospector {
         if !Self::is_available() {
             return Vec::new();
         }
-        let Some(json) = self.run_hyprctl(&["clients", "-j"]) else {
+        let Some(json) = self.command(&["clients", "-j"]) else {
             return Vec::new();
         };
         parse_clients_json(&json)

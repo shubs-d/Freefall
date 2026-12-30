@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { AudioLines, CornerDownLeft, Eye, Mic, MicOff, Square } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { ImagePlus, AudioLines, CornerDownLeft, Eye, Mic, MicOff, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ipc, isTauriRuntime } from "../../lib/ipc";
 import { cn } from "../../lib/utils";
 import { useFreefall, type Preset, type VoiceStage } from "../../store/freefall";
 import { Segmented, Tooltip } from "../ui/controls";
@@ -46,6 +47,22 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
   const stopVoiceMode = useFreefall((s) => s.stopVoiceMode);
   const toggleVoiceMute = useFreefall((s) => s.toggleVoiceMute);
   const submit = useFreefall((s) => s.submitCommand);
+  const workflow = /^\/workflow(?:\s|$)/.test(draft);
+  const [choosing, setChoosing] = useState(false);
+  const choosePhoto = async () => {
+    setChoosing(true);
+    try {
+      const path = await ipc<string | null>("choose_photo");
+      if (path) {
+        setDraft('Remove the background from "' + path + '"');
+        inputRef.current?.focus();
+      }
+    } catch (error) {
+      useFreefall.setState({lastError: String(error)});
+    } finally {
+      setChoosing(false);
+    }
+  };
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -82,6 +99,22 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
         }}
       >
         <LogoMark className="h-[22px] w-[22px]" />
+        {navigator.userAgent.includes("Linux") && !guideMode && !listening && (
+          <Tooltip content="Hyprland workflows · browser, text, move, crop, cutout, preview">
+            <button
+              type="button"
+              aria-pressed={workflow}
+              className={cn("ff-focus shrink-0 rounded-md border px-2 py-1 text-2xs",
+                workflow ? "border-accent/40 bg-accent/15 text-accent-ink" : "border-line text-fg-muted")}
+              onClick={() => {
+                setDraft(workflow ? draft.replace(/^\/workflow\s*/, "") : "/workflow " + draft);
+                inputRef.current?.focus();
+              }}
+            >
+              Workflow
+            </button>
+          </Tooltip>
+        )}
         <div className="relative min-w-0 flex-1">
           <label htmlFor="ff-command-input" className="sr-only">
             Tell Freefall what to do
@@ -195,8 +228,19 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
         )}
       </AnimatePresence>
 
+      {isTauriRuntime && navigator.userAgent.includes("Linux") && !guideMode && !listening && (
+        <div className="flex items-center gap-3 px-4 pb-3">
+          <button type="button" disabled={choosing} onClick={choosePhoto}
+            className="ff-focus inline-flex shrink-0 items-center gap-1.5 rounded-md border border-accent/30 bg-accent/10 px-2.5 py-1 text-xs font-medium text-accent-ink hover:bg-accent/20">
+            <ImagePlus className="h-4 w-4" />{choosing ? "Choosing…" : "Select photo"}
+          </button>
+          <span className="text-xs text-fg-muted">
+            {draft.startsWith('Remove the background from "/') ? "Press Run to save a transparent PNG beside the original." : "Remove a background locally, or say “Remove the background from sunset in Pictures”."}
+          </span>
+        </div>
+      )}
       {/* Compact metadata strip */}
-      <div className="flex items-center gap-1.5 border-t border-line bg-fg/[0.02] px-2.5 py-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-line bg-fg/[0.02] px-2.5 py-1.5">
         <ModelMenu />
         <span className="h-4 w-px shrink-0 bg-line" aria-hidden />
         <Segmented<Preset>

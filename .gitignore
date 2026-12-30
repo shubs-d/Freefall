@@ -14,3 +14,7 @@ apps/desktop/src-tauri/gen/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Python bytecode
+__pycache__/
+*.pyc

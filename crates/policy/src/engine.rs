@@ -167,6 +167,7 @@ const DENY_TITLE_KEYWORDS: &[&str] = &[
 ];
 
 const TERMINAL_KEYWORDS: &[&str] = &[
+    "terminal",
     "xterm",
     "foot",
     "alacritty",
@@ -279,6 +280,7 @@ impl PolicyEngine {
                     | ProposedAction::Drag { .. }
                     | ProposedAction::TypeText { .. }
                     | ProposedAction::PressKey { .. }
+                    | ProposedAction::WorkspaceFile { .. }
                     | ProposedAction::OpenApp { .. }
                     | ProposedAction::FocusWindow { .. }
             )

@@ -59,6 +59,7 @@ impl CaptureBackend for SyntheticDesktop {
 
     fn active_window_info(&self) -> ActiveWindowInfo {
         ActiveWindowInfo {
+            window_id: Some("synthetic".into()),
             app: Some("eval-app".into()),
             title: Some("Freefall Eval Bench".into()),
             is_elevated: false,

@@ -258,6 +258,9 @@ async fn dispatch_tool_call(params: &Value) -> Value {
                 .unwrap_or(12)
                 .clamp(1, 40) as u32;
 
+            if prompt.trim_start().starts_with("/workflow") {
+                return tool_err("Workflows require a direct user command");
+            }
             let res = run::exec(RunArgs {
                 prompt: prompt.to_owned(),
                 provider: Some(prov),

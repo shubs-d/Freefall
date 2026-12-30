@@ -39,6 +39,7 @@ struct HyprMonitor {
 
 #[derive(Debug, Deserialize)]
 struct HyprActiveWindow {
+    address: Option<String>,
     #[serde(default)]
     class: String,
     #[serde(default)]
@@ -101,6 +102,7 @@ impl CaptureBackend for WaylandCapture {
             return ActiveWindowInfo::default();
         };
         ActiveWindowInfo {
+            window_id: win.address,
             app: (!win.class.is_empty()).then_some(win.class),
             title: (!win.title.is_empty()).then_some(win.title),
             is_elevated: false,

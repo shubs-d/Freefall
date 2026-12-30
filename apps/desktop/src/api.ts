@@ -44,7 +44,10 @@ export interface RuntimeSnapshot {
   voice_muted?: boolean;
   caption: string;
   last_outcome: string | null;
-  events: string[];
+  outcome_kind: "done" | "failed" | "stopped" | null;
+  route: string | null;
+  elapsed_ms: number;
+  events: {text: string; at_ms: number}[];
   timings: StepTiming[];
 }
 

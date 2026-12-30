@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { AppConfigDto, DoctorReport, ProfileSummary, RuntimeSnapshot } from "../api";
-import { getIpcMode, ipc } from "../lib/ipc";
+import { getIpcMode, ipc, type ConnectionTest, type LocalModel } from "../lib/ipc";
 import {
   CONFIRMATION_EXAMPLES,
   INITIAL_FILES,
@@ -79,6 +79,64 @@ const freshFiles = (): FilesScene => ({
   renameText: ""
 });
 
+/** Maps UI model option -> keychain / test_provider_connection provider key. */
+export function providerKeyForModel(m: ModelOption): string {
+  const p = m.provider.toLowerCase();
+  if (p.includes("ollama")) return "ollama";
+  if (p.includes("lm studio")) return "lmstudio";
+  if (p.includes("gemini")) return "gemini";
+  if (p.includes("anthropic")) return "anthropic";
+  if (p.includes("openai")) return "openai";
+  if (p.includes("groq")) return "groq";
+  return p;
+}
+
+export interface ModelAvailability {
+  available: boolean;
+  label: string;
+  tone: "success" | "warning" | "neutral";
+}
+
+/** Computes real host readiness for a model (server running + pulled, or API key stored). */
+export function getModelAvailability(
+  m: ModelOption,
+  doctor: DoctorReport | null,
+  localServers: LocalModel[],
+  providerTests: Record<string, ConnectionTest>
+): ModelAvailability {
+  const key = providerKeyForModel(m);
+  const tested = providerTests[key];
+
+  if (m.local) {
+    const srv = localServers.find((s) => s.server === key);
+    if (!srv) {
+      const running = key === "ollama" ? Boolean(doctor?.ollama_running) : Boolean(doctor?.lmstudio_running);
+      return running
+        ? { available: true, label: "Running", tone: "success" }
+        : { available: false, label: "Offline", tone: "neutral" };
+    }
+    if (!srv.running) {
+      return { available: false, label: "Offline", tone: "neutral" };
+    }
+    const pulled = srv.models.some((x) => x.id === m.id);
+    if (!pulled) {
+      return { available: false, label: "Not pulled", tone: "warning" };
+    }
+    return { available: true, label: "Ready", tone: "success" };
+  }
+
+  const hasKey = Boolean(doctor?.configured_keys.includes(key));
+  if (!hasKey) {
+    return { available: false, label: "No API key", tone: "neutral" };
+  }
+  if (tested) {
+    return tested.ok
+      ? { available: true, label: `Verified · ${tested.latencyMs}ms`, tone: "success" }
+      : { available: false, label: "Auth failed", tone: "warning" };
+  }
+  return { available: true, label: "Key stored", tone: "success" };
+}
+
 /** Maps UI model option -> Rust `parse_provider` key. */
 export function providerArgForModel(m: ModelOption): string {
   const p = m.provider.toLowerCase();
@@ -93,6 +151,7 @@ function classifyBackendEvent(line: string): { kind: LogEntry["kind"]; category:
     return { kind: "user", category: "commands" };
   }
   if (line.startsWith("[policy:")) return { kind: "policy", category: "actions" };
+  if (line.startsWith("[complete]") || line.startsWith("[result]")) return { kind: "verify", category: "actions" };
   if (line.startsWith("[act]")) return { kind: "action", category: "actions" };
   if (line.startsWith("[narration]")) return { kind: "intent", category: "actions" };
   if (line.startsWith("[takeover]")) return { kind: "user", category: "system" };
@@ -116,8 +175,11 @@ export interface FreefallState {
   // Backend metadata (populated in live Tauri mode)
   doctor: DoctorReport | null;
   profiles: ProfileSummary[];
+  localServers: LocalModel[];
+  providerTests: Record<string, ConnectionTest>;
   lastError: string | null;
   lastOutcome: string | null;
+  taskProgress: Pick<RuntimeSnapshot, "outcome_kind" | "route" | "elapsed_ms"> | null;
   // Command bar
   commandOpen: boolean;
   draft: string;
@@ -163,6 +225,9 @@ export interface FreefallState {
   clearError: () => void;
 
   hydrateFromBackend: () => Promise<void>;
+  refreshReadiness: () => Promise<void>;
+  testProvider: (provider: string, opts?: { model?: string; secret?: string }) => Promise<ConnectionTest>;
+  removeProviderKey: (provider: string) => Promise<void>;
   pollBackendSnapshot: () => Promise<void>;
   submitCommand: (text?: string) => void;
   startDemo: (scene: SceneId, prompt?: string) => void;
@@ -364,8 +429,11 @@ export const useFreefall = create<FreefallState>((set, get) => {
     theme: "dark",
     doctor: null,
     profiles: [],
+    localServers: [],
+    providerTests: {},
     lastError: null,
     lastOutcome: null,
+    taskProgress: null,
     commandOpen: true,
     draft: "",
     preset: "balanced",
@@ -434,16 +502,18 @@ export const useFreefall = create<FreefallState>((set, get) => {
 
     hydrateFromBackend: async () => {
       try {
-        const [doctor, cfg, profiles] = await Promise.all([
+        const [doctor, cfg, profiles, localServers] = await Promise.all([
           ipc<DoctorReport>("get_doctor_report"),
           ipc<AppConfigDto>("get_config"),
-          ipc<ProfileSummary[]>("list_profiles")
+          ipc<ProfileSummary[]>("list_profiles"),
+          ipc<LocalModel[]>("list_local_models")
         ]);
         useSettings.getState().syncFromConfig(cfg);
         const matched = MODELS.find((m) => m.id === cfg.model)?.id ?? MODELS[0].id;
         set({
           doctor,
           profiles,
+          localServers,
           preset: cfg.preset,
           modelId: matched,
           ...(getIpcMode() === "tauri" && !cfg.first_run_acknowledged ? { surface: "onboarding" } : {})
@@ -451,6 +521,41 @@ export const useFreefall = create<FreefallState>((set, get) => {
       } catch (err) {
         set({ lastError: `Backend startup: ${String(err)}` });
       }
+    },
+
+    refreshReadiness: async () => {
+      try {
+        const [doctor, localServers] = await Promise.all([
+          ipc<DoctorReport>("get_doctor_report"),
+          ipc<LocalModel[]>("list_local_models")
+        ]);
+        set({ doctor, localServers });
+      } catch (err) {
+        set({ lastError: `Readiness check failed: ${String(err)}` });
+      }
+    },
+
+    testProvider: async (provider, opts) => {
+      const res = await ipc<ConnectionTest>("test_provider_connection", {
+        provider,
+        model: opts?.model ?? null,
+        secret: opts?.secret ?? null
+      });
+      set((s) => ({
+        providerTests: { ...s.providerTests, [provider.toLowerCase()]: res }
+      }));
+      await get().refreshReadiness();
+      return res;
+    },
+
+    removeProviderKey: async (provider) => {
+      await ipc<void>("delete_keychain_key", { account: provider.toLowerCase() });
+      set((s) => {
+        const next = { ...s.providerTests };
+        delete next[provider.toLowerCase()];
+        return { providerTests: next };
+      });
+      await get().refreshReadiness();
     },
 
     pollBackendSnapshot: async () => {
@@ -462,9 +567,9 @@ export const useFreefall = create<FreefallState>((set, get) => {
             ? "acting"
             : snap.status === "paused"
               ? "paused"
-              : snap.status === "stopped"
+              : snap.status === "stopped" || snap.outcome_kind === "failed" || snap.outcome_kind === "stopped"
                 ? "stopped"
-                : snap.last_outcome && snap.events.length > 0
+                : snap.outcome_kind === "done"
                   ? "done"
                   : "idle";
 
@@ -472,14 +577,18 @@ export const useFreefall = create<FreefallState>((set, get) => {
         const totalTokens = snap.timings.reduce((acc, t) => acc + t.usage.input_tokens + t.usage.output_tokens, 0);
         const totalCost = snap.timings.reduce((acc, t) => acc + t.cost_usd, 0);
         const takeover =
-          snap.status === "paused" && snap.events.some((line) => line.includes("[takeover]"));
+          snap.status === "paused" && snap.events.some((line) => line.text.includes("[takeover]"));
 
-        const mappedLog: LogEntry[] = snap.events.map((text, idx) => {
+        let started: number | undefined;
+        const mappedLog: LogEntry[] = snap.events.map(({text, at_ms}, idx) => {
+          if (text.startsWith("[command]")) started = at_ms;
+          const elapsed = started === undefined ? 0 : Math.max(0, at_ms - started);
+          if (/^\[(result|failed|stopped)\]/.test(text)) started = undefined;
           const { kind, category } = classifyBackendEvent(text);
           return {
             id: idx + 1,
-            t: idx * 250,
-            clock: nowClock(),
+            t: elapsed,
+            clock: new Date(at_ms).toTimeString().slice(0, 8),
             kind,
             category,
             text
@@ -494,6 +603,7 @@ export const useFreefall = create<FreefallState>((set, get) => {
           voiceMuted: snap.voice_muted ?? false,
           caption: snap.caption || "Ready",
           lastOutcome: snap.last_outcome,
+          taskProgress: { route: snap.route, outcome_kind: snap.outcome_kind, elapsed_ms: snap.elapsed_ms },
           takeover,
           log: mappedLog,
           telemetry: latest
@@ -530,7 +640,7 @@ export const useFreefall = create<FreefallState>((set, get) => {
         }
         const model = selectModel(s);
         const provider = providerArgForModel(model);
-        set({ status: "thinking", caption: prompt.slice(0, 48) });
+        set({ status: "thinking", caption: "Choosing how to run the command", lastOutcome: null, taskProgress: null });
         void ipc<void>("start_task", {
           prompt,
           provider,
@@ -599,7 +709,10 @@ export const useFreefall = create<FreefallState>((set, get) => {
       if (getIpcMode() === "tauri") {
         const model = selectModel(get());
         set({ listening: true, voiceStage: "listening", voiceMuted: false, voicePartial: "", lastError: null });
+        const mode = get().draft.trim().match(/^\/workflow(?: --(?:model|ollama|local))?(?=\s|$)/)?.[0];
         void ipc<boolean>("start_voice_mode", {
+          model: model.id,
+          workflow: get().guideMode ? null : mode ?? null,
           provider: providerArgForModel(model),
           guide: get().guideMode
         })

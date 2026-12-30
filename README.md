@@ -26,12 +26,13 @@ Most computer-use agents either lock you into one cloud vendor, run sluggish scr
 
 **Freefall is different:**
 - **Bring Your Own Model (BYOM):** Plug in **Google Gemini**, **Groq**, **OpenAI**, **Anthropic**, **OpenRouter**, or point at a **100% local** runtime (**Ollama**, **LM Studio**, **llama.cpp**, **vLLM**). Zero Freefall accounts, zero backend servers, zero telemetry.
-- **Native Speed, Live Feel:** Continuous perception ring buffer (~3 s) with **9–16 ms** capture-to-JPEG encoding, incremental streaming action execution, hybrid **Accessibility (AT-SPI2 / UIA) + Tesseract OCR** grounding, and full-resolution `zoom` crops for tiny text.
-- **Acts While You're Still Talking:** Hands-free VAD and Push-to-Talk microphone capture (`cpal` 16 kHz) with local offline **Whisper** or ~200 ms **Groq Whisper**. Safe reversible actions (`open_app`, `focus_window`, `scroll`) can prefetch on partial transcripts, while spoken corrections (*"no, click the second tab"*) steer the running task mid-flight.
+- **Native Speed, Live Feel:** Turn-based capture with a short frame buffer and local settle checks, incremental streaming action execution, hybrid **Accessibility (AT-SPI2 / UIA) + Tesseract OCR** grounding, and full-resolution `zoom` crops for tiny text.
+- **Voice and corrections:** Hands-free VAD and Push-to-Talk microphone capture (`cpal` 16 kHz) with local offline **Whisper** or ~200 ms **Groq Whisper**. Partial transcripts stage candidate intents. Only final transcripts launch tasks. Spoken corrections (*"no, click the second tab"*) steer the running task mid-flight.
 - **Everything Visible, Always Under Your Control:** Transparent 60 fps click-through overlay (ghost cursor, click ripples, boxes, arrows, circles, callouts, live caption) excluded from screen capture. Touch your mouse or keyboard to pause in **`< 50 ms`**, or tap **Double-Esc** / hit **STOP** anytime.
 - **Guide Mode & Per-App Memory:** Toggle `--guide` to draw arrows and explain *how* to do something on your real screen without clicking a single button. Learned shortcuts persist as editable per-app Markdown notes (`notes/<app>.md`).
 
-<!-- Replace with a real recording of `./evals/demo_phase1a_watch.sh` or native Wayland voice mode -->
+[Edit and verify a picture in Pinta](docs/PHOTO_DEMO.md) with an offline rehearsal or live Gemini run.
+
 > 🎬 **Demo:** Run `PROVIDER=gemini ./evals/demo_phase1a_watch.sh` (live X11 visual demo in `Xephyr` + `picom`) or `PROVIDER=gemini ./evals/demo_phase3_guide_and_learn.sh` (live Guide Mode photo-crop walkthrough).
 
 ---
@@ -74,7 +75,76 @@ printf '%s' 'YOUR_GROQ_KEY'   | ./target/release/freefall key set groq
 
 ---
 
+## Local commands on Omarchy
+
+On Hyprland, exact supported commands run locally before provider setup. Use `--local-only` to reject anything else without sending a screenshot or invoking a model.
+
+```bash
+./target/release/freefall run "current workspace" --local-only
+./target/release/freefall run "active window" --local-only
+./target/release/freefall run "focus firefox" --local-only
+./target/release/freefall run "workspace 3" --local-only
+```
+
+See [native commands, safety boundaries and live measurements](docs/OMARCHY_BENCHMARK.md). Gemini uses turn-based HTTPS requests with streamed responses. It does not receive continuous video.
+
+## Local GPU photo cutouts
+
+On Linux with Vulkan, uv, curl and GNU coreutils, run `bash scripts/install-cutout.sh` once. This downloads [U²-Netp](https://github.com/xuebinqin/U-2-Net) weights from the rembg release, checks their hash and converts them to ncnn. The Python environment is private to Freefall. The converter uses no PyTorch runtime.
+
+In the desktop app, click **Select photo**, pick a JPEG or PNG (up to 16 MP), then press **Run**. The result is a transparent PNG next to the original, with `-cutout` added to the name. Existing files are never overwritten.
+
+You can also say “Remove the background from sunset in Pictures” or type `Remove the background from "/home/me/Photos/Beach Trip.jpg"`. A name alone searches the top level of Pictures, Downloads, Desktop, Documents and the Freefall workflows folder. If multiple images match, specify the folder or select the exact file. The generic phrase “my photo” still uses the single image in the workflows folder.
+
+Use **Ctrl +** and **Ctrl −** to zoom the app, and **Ctrl 0** to reset. Activity times show when each event happened.
+
+For an explicit output name you can also enter
+
+```text
+/workflow --local Remove the background from coffee.jpg and save as cutout.png.
+```
+
+Use `--local` to prevent provider fallback even on unrecognized wording. The Vulkan worker runs once per image with a 320×320 input, one CPU inference thread, a single-job lock and a 15-second timeout. It releases GPU resources on exit. Utilization may spike briefly. The mask is resized to the original dimensions. Inspect thin edges, hair and low-contrast areas. Use “solid background” for the ImageMagick workflow instead.
+
+## Natural-language workflows on Omarchy
+
+Select **Workflow** in the Linux command bar with Guide Mode off. Freefall matches complete commands locally before loading a model. Live Activity shows the route, current action, elapsed time and final result. These examples use the CLI's `--local-only` option to reject unmatched commands without calling a provider.
+
+```bash
+./target/release/freefall run '/workflow Open https://example.org in my browser.' --local-only
+./target/release/freefall run '/workflow Save a note called launch.txt that says "Ready for Friday."' --local-only
+./target/release/freefall run '/workflow Show me launch.txt in a text viewer and then take me back to my browser.' --local-only
+./target/release/freefall run '/workflow Rename launch.txt to brief.txt and put it in the Planning folder.' --local-only
+./target/release/freefall run '/workflow Center crop sky.png to 480 by 320 and export as banner.png.' --local-only
+./target/release/freefall run '/workflow Remove the solid background from logo.png and save as cutout.png.' --local-only
+```
+
+The router also understands commands like `Write "Hello" to "Friday note.txt"`, `Move draft.txt into Planning and rename it to brief.txt` and `Center-crop sky.png to 480×320 and save as banner.png`. Quote filenames containing spaces. Use explicit center cropping when the aspect ratio changes.
+
+With a live provider selected, unmatched wording sends the goal and tool descriptions to the model. Two verified repetitions of an identical preview or photo plan promote it to a local recipe. Reuse still requires an exact goal match and passes through the normal validation, policy and takeover checks. See [Phase 2](docs/PHASE_2.md) for storage, app adapters and optional Ollama planning. The CLI's local-only mode accepts only explicit rules. Use `/workflow --model …` to explicitly request model planning. Both routes log the command locally and apply the same validation and safety checks. Neither sends screenshots or reads file contents into the prompt. Opening a URL still makes a browser request.
+
+Place input files in `$XDG_DATA_HOME/freefall/workflows` (normally `~/.local/share/freefall/workflows`). Use simple filenames and name outputs explicitly. Outputs cannot replace existing files. Organization moves one file into one subfolder while preserving its extension. Photo processing supports PNG and JPEG. Solid background removal requires ImageMagick 7 (`magick`) and a solid background connected to the top-left corner. It checks for matching opaque corners and exports a transparent PNG. This flood fill can erase similarly colored foregrounds or leave enclosed areas intact. Browser requests open Chromium. Preview requests open a text file in Zenity and return to the browser. When several browsers are open, focus the intended one immediately before opening Freefall. When using the CLI, the browser must have focus when the preview starts. [See the live checks and limitations](docs/OMARCHY_BENCHMARK.md#natural-language-workflows).
+
 ## 🎙️ Talk to Your Desktop
+
+To constrain spoken commands to workflows, type `/workflow` or `/workflow --model` in the command bar before clicking Voice Mode. The selected mode and model apply until listening stops.
+
+For English Voice Mode on Linux, Freefall can keep a quantized Whisper small.en model loaded while listening. To install this optional backend, use a private environment and verify the weights before moving them into place.
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}/freefall"
+mkdir -p "$data/models"
+uv venv --python 3.12 "$data/speech-env"
+uv pip install --python "$data/speech-env/bin/python" pywhispercpp==1.5.3
+weights="$data/models/ggml-small.en-q5_1.bin"
+curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin -o "$weights.part" &&
+  echo "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30  $weights.part" | sha256sum -c - &&
+  mv "$weights.part" "$weights"
+```
+
+On NVIDIA Linux systems with the CUDA toolkit and CMake, run `bash scripts/install-speech-cuda.sh` once after installing the environment above. Restart Voice Mode to load the CUDA module. See [GPU setup and verification](docs/PHASE_2.md#cuda-speech-recognition).
+
+The worker starts with the voice listener when language is `en` and no explicit `voice.whisper_model_path` is configured. Audio travels over local pipes. The worker falls back to an installed local CLI on error. Without this worker, automatic mode can use Groq if configured. Use `--stt local` to require local transcription. A cloud task provider can still receive the transcript.
 
 Freefall auto-discovers local `ggml` Whisper models (`voxtype` / `whisper-cli`) and supports cloud Groq `whisper-large-v3-turbo` via the allowlisted egress client.
 
@@ -117,14 +187,14 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 cargo run --release --manifest-path src-tauri/C
 | **Unforgeable Policy Boundary** | Models emit untrusted JSON; only deterministic [`PolicyEngine`](crates/policy/src/engine.rs) (or physical user approval) can mint an `AuthorizedAction`. Guide Mode blocks all mutating input at this boundary. |
 | **Lock-Free Takeover (`< 50 ms`)** | Atomic [`ActuationGate`](crates/types/src/control.rs) sits directly in front of every cursor step and keystroke. Physical `evdev` / `XInput2` / `WH_*_LL` input pauses immediately; **Double-Esc** kills globally. |
 | **Prompt-Injection Guard** | All on-screen text is treated as untrusted data. [`injection.rs`](crates/policy/src/injection.rs) scans titles, a11y, and OCR against adversarial override payloads (**8/8** fixtures blocked, **0/4** false positives). |
-| **Credentials & Redaction** | Automatic handoff on password managers, password fields, 2FA/CAPTCHA, `polkit`/`sudo`, and Windows UAC/UIPI. Configured [`redact_rects`](crates/capture/src/redact.rs) are scrubbed **before** JPEG encoding. |
+| **Credentials & Redaction** | Best-effort handoff for detected credential fields and protected contexts. Accessibility can be missing or incomplete. Configured [`redact_rects`](crates/capture/src/redact.rs) are scrubbed **before** JPEG encoding. |
 | **Tamper-Evident Audit Log** | Append-only local JSONL chained with `SHA-256(prev_hash \|\| event)`. Screenshots are **never** stored by default. One-click wipe via UI or `freefall audit delete --all`. |
 
 ---
 
 ## 📊 Measured Performance
 
-Measured on an Arch Linux (Hyprland / Wayland) laptop with `--release` builds (see [docs/STUBS.md](docs/STUBS.md) for full details and honest Windows/macOS verification boundaries):
+Earlier independent component measurements on an Arch Linux (Hyprland / Wayland) laptop with `--release` builds (see [docs/STUBS.md](docs/STUBS.md) for full details and honest Windows/macOS verification boundaries):
 
 | Metric | Measured Result | Target |
 |---|---|---|

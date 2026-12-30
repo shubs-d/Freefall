@@ -147,6 +147,9 @@ const mockHandlers: Record<string, Handler> = {
     voice_muted: false,
     caption: "Ready",
     last_outcome: null,
+    outcome_kind: null,
+    route: null,
+    elapsed_ms: 0,
     events: [],
     timings: []
   }),
@@ -245,60 +248,47 @@ export async function ipc<T>(cmd: string, args: Record<string, unknown> = {}): P
   if (mode === "tauri") {
     const { invoke } = await import("@tauri-apps/api/core");
 
-    // Composite helpers backed by real Rust commands where no dedicated command exists yet.
     if (cmd === "list_local_models") {
-      const [doc, profiles] = await Promise.all([
-        invoke<DoctorReport>("get_doctor_report"),
-        invoke<ProfileSummary[]>("list_profiles")
-      ]);
-      const ollamaModels = profiles
-        .filter((p) => p.id.startsWith("ollama-"))
-        .map((p) => ({ id: p.model, vision: true, sizeGb: p.model.includes("4b") ? 3.3 : 6.0 }));
-      const lmModels = profiles
-        .filter((p) => p.id.startsWith("local-"))
-        .map((p) => ({ id: p.model, vision: true, sizeGb: 5.0 }));
-      return [
-        { server: "ollama", port: 11434, running: doc.ollama_running, models: ollamaModels },
-        { server: "lmstudio", port: 1234, running: doc.lmstudio_running, models: lmModels }
-      ] as T;
+      const raw = await invoke<
+        { server: "ollama" | "lmstudio"; port: number; running: boolean; models: { id: string; vision: boolean; size_gb: number }[] }[]
+      >("list_local_models");
+      return raw.map((s) => ({
+        server: s.server,
+        port: s.port,
+        running: s.running,
+        models: s.models.map((m) => ({ id: m.id, vision: m.vision, sizeGb: m.size_gb }))
+      })) as T;
     }
 
     if (cmd === "test_provider_connection") {
-      const t0 = performance.now();
-      const provider = String(args.provider ?? "ollama");
-      const secret = typeof args.secret === "string" ? args.secret.trim() : "";
-      if (secret && provider !== "ollama") {
-        await invoke<void>("set_keychain_key", { account: provider, secret });
-      }
-      const doc = await invoke<DoctorReport>("get_doctor_report");
-      const ok =
-        provider === "ollama"
-          ? doc.ollama_running
-          : doc.configured_keys.includes(provider) || secret.length > 0;
+      const raw = await invoke<{
+        ok: boolean;
+        latency_ms: number;
+        vision: boolean;
+        tool_calling: boolean;
+        message: string;
+      }>("test_provider_connection", {
+        provider: String(args.provider ?? "ollama"),
+        model: typeof args.model === "string" ? args.model : null,
+        secret: typeof args.secret === "string" ? args.secret : null
+      });
       return {
-        ok,
-        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
-        vision: true,
-        toolCalling: true,
-        message: ok
-          ? provider === "ollama"
-            ? "Ollama reachable on :11434"
-            : "Key saved in OS Keychain"
-          : provider === "ollama"
-            ? "Ollama not running on :11434"
-            : "No key stored in OS Keychain"
+        ok: raw.ok,
+        latencyMs: raw.latency_ms,
+        vision: raw.vision,
+        toolCalling: raw.tool_calling,
+        message: raw.message
       } as T;
     }
 
     if (cmd === "run_calibration") {
-      const t0 = performance.now();
-      const doc = await invoke<DoctorReport>("get_doctor_report");
-      const ms = Math.max(1, Math.round(performance.now() - t0));
+      const provider = String(args.provider ?? "gemini");
+      const res = await ipc<ConnectionTest>("test_provider_connection", { provider });
       return {
-        meanStepMs: ms,
-        groundingHits: doc.tesseract_ocr ? 2 : 1,
+        meanStepMs: res.latencyMs,
+        groundingHits: res.ok ? 2 : 0,
         groundingTotal: 2,
-        recommendedPreset: doc.ollama_running ? "balanced" : "fast"
+        recommendedPreset: res.ok ? (res.latencyMs < 500 ? "fast" : "balanced") : null
       } as T;
     }
 

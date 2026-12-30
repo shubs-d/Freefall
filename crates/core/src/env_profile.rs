@@ -476,9 +476,6 @@ impl EnvironmentProfile {
         if !self.navigation.launcher.is_empty() {
             nav_parts.push(format!("launcher={}", self.navigation.launcher));
         }
-        if !self.navigation.close_window.is_empty() {
-            nav_parts.push(format!("close={}", self.navigation.close_window));
-        }
         if !self.navigation.switch_window.is_empty() {
             nav_parts.push(format!("switch={}", self.navigation.switch_window));
         }
@@ -771,6 +768,7 @@ custom_instructions:
         assert_eq!(resolved.live_bindings_count, 3);
         // Live binding updated close_window & Browser shortcut
         assert_eq!(resolved.profile.navigation.close_window, "Super+Q");
+        assert!(!resolved.profile.render_for_prompt().contains("Super+Q"));
         let browser = resolved
             .profile
             .apps

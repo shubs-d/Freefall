@@ -3,14 +3,17 @@ import {
   Check,
   Cpu,
   History,
+  KeyRound,
   Keyboard,
   Loader2,
+  Lock,
   Mic,
   Moon,
   Monitor,
   NotebookPen,
   Play,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sun,
   Trash2,
@@ -19,11 +22,17 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AuditSessionSummary, AuditTimelineItem, NoteDto } from "../../api";
-import { ipc, type CalibrationResult } from "../../lib/ipc";
+import { getIpcMode, ipc } from "../../lib/ipc";
 import { useIpcQuery } from "../../lib/useIpc";
 import { cn } from "../../lib/utils";
 import { MODELS, type PolicyBehavior } from "../../mock/data";
-import { useFreefall, type ThemePref } from "../../store/freefall";
+import {
+  getModelAvailability,
+  providerKeyForModel,
+  selectModel,
+  useFreefall,
+  type ThemePref
+} from "../../store/freefall";
 import { useSettings, type Hotkeys } from "../../store/settings";
 import { Wordmark } from "../brand/logo";
 import { Button } from "../ui/button";
@@ -104,73 +113,210 @@ export function ControlCenter() {
 }
 
 /* ----------------------------- 1. Models Pane ----------------------------- */
+const CLOUD_PROVIDERS = [
+  { key: "gemini", label: "Google Gemini" },
+  { key: "groq", label: "Groq" },
+  { key: "anthropic", label: "Anthropic" },
+  { key: "openai", label: "OpenAI" },
+  { key: "openrouter", label: "OpenRouter" }
+];
+
 function ModelsPane() {
   const modelId = useFreefall((s) => s.modelId);
+  const activeModel = useFreefall(selectModel);
   const setModel = useFreefall((s) => s.setModel);
+  const doctor = useFreefall((s) => s.doctor);
+  const localServers = useFreefall((s) => s.localServers);
+  const providerTests = useFreefall((s) => s.providerTests);
+  const refreshReadiness = useFreefall((s) => s.refreshReadiness);
+  const testProvider = useFreefall((s) => s.testProvider);
+  const removeProviderKey = useFreefall((s) => s.removeProviderKey);
   const { twoTier, fastModel, plannerModel, patch } = useSettings();
-  const [calibrating, setCalibrating] = useState(false);
-  const [cal, setCal] = useState<CalibrationResult | null>(null);
+  const isLive = getIpcMode() === "tauri";
 
-  const runCalibration = async () => {
-    setCalibrating(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
     try {
-      setCal(await ipc<CalibrationResult>("run_calibration"));
+      await refreshReadiness();
     } finally {
-      setCalibrating(false);
+      setRefreshing(false);
     }
   };
 
+  const handleTest = async (providerKey: string, model?: string) => {
+    setTestingKey(providerKey);
+    try {
+      const secret = keyDrafts[providerKey]?.trim();
+      await testProvider(providerKey, { model, secret: secret || undefined });
+      if (secret) {
+        setKeyDrafts((d) => ({ ...d, [providerKey]: "" }));
+      }
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const activeKey = providerKeyForModel(activeModel);
+  const activeTest = providerTests[activeKey];
+
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-base font-semibold text-fg">Models & Providers</h2>
-        <p className="mt-0.5 text-xs text-fg-muted">Bring your own API key or run locally with Ollama / LM Studio.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-fg">Models & Providers</h2>
+          <p className="mt-0.5 text-xs text-fg-muted">
+            Only models with a running local server or a stored OS Keychain API key can be activated.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={() => void handleRefresh()} disabled={refreshing}>
+            <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+            Refresh Status
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void handleTest(activeKey, activeModel.id)}
+            disabled={testingKey !== null}
+          >
+            {testingKey === activeKey ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            Test Active Provider
+          </Button>
+        </div>
       </div>
 
+      {activeTest && (
+        <div
+          className={cn(
+            "flex flex-wrap items-center gap-2 rounded-xl border px-4 py-2.5 text-xs",
+            activeTest.ok
+              ? "border-success/35 bg-success/[0.06] text-fg"
+              : "border-danger/35 bg-danger/[0.06] text-danger"
+          )}
+        >
+          <Badge tone={activeTest.ok ? "success" : "danger"} mono>
+            {activeTest.ok ? "OK" : "FAILED"} · {activeTest.latencyMs}ms
+          </Badge>
+          <span>{activeTest.message}</span>
+        </div>
+      )}
+
+      {/* Real API Key Management & Live HTTP Verification */}
       <Section
-        title="Active Model Profile"
-        description="Profiles are YAML data files in profiles/ defining image size, FPS, and quirks."
-        action={
-          <Button size="sm" variant="primary" onClick={runCalibration} disabled={calibrating}>
-            {calibrating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5" />}
-            {calibrating ? "Calibrating…" : "Run Calibration"}
-          </Button>
-        }
+        title="Provider API Keys (OS Keychain)"
+        description="Keys are stored strictly in your OS Keychain and verified with a live authenticated request."
       >
-        {cal && (
-          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-success/30 bg-success/[0.06] px-3 py-2 text-xs">
-            <Badge tone="success" mono>
-              <Check className="h-3 w-3" /> {cal.groundingHits}/{cal.groundingTotal} grounding hits
-            </Badge>
-            <Badge tone="neutral" mono>
-              {cal.meanStepMs} ms mean step
-            </Badge>
-            {cal.recommendedPreset && (
-              <span className="text-fg-muted">
-                Recommended preset: <strong className="capitalize text-fg">{cal.recommendedPreset}</strong>
-              </span>
-            )}
-          </div>
-        )}
+        <div className="divide-y divide-line">
+          {CLOUD_PROVIDERS.map((p) => {
+            const hasKey = Boolean(doctor?.configured_keys.includes(p.key));
+            const testRes = providerTests[p.key];
+            const draft = keyDrafts[p.key] ?? "";
+            const busy = testingKey === p.key;
+            return (
+              <div key={p.key} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                <div className="min-w-[165px]">
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-fg">
+                    <KeyRound className="h-3.5 w-3.5 text-fg-subtle" />
+                    {p.label}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-2xs">
+                    {testRes ? (
+                      <span className={testRes.ok ? "text-success" : "text-danger"}>
+                        {testRes.message} ({testRes.latencyMs}ms)
+                      </span>
+                    ) : hasKey ? (
+                      <span className="flex items-center gap-1 text-success">
+                        <Lock className="h-2.5 w-2.5" /> Stored in Keychain (unverified)
+                      </span>
+                    ) : (
+                      <span className="text-fg-subtle">Not configured</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-1 items-center justify-end gap-2">
+                  <Input
+                    type="password"
+                    value={draft}
+                    onChange={(e) => setKeyDrafts((d) => ({ ...d, [p.key]: e.target.value }))}
+                    placeholder={hasKey ? "Paste new key to replace…" : `Paste ${p.label} API key…`}
+                    className="max-w-[230px] font-mono text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    variant={draft.trim() ? "primary" : "secondary"}
+                    disabled={busy || (!hasKey && !draft.trim())}
+                    onClick={() => void handleTest(p.key)}
+                  >
+                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    {draft.trim() ? "Save & Test" : "Test API"}
+                  </Button>
+                  {hasKey && (
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Remove ${p.label} API key`}
+                      onClick={() => void removeProviderKey(p.key)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-fg-subtle" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Section>
+
+      {/* Model Profiles gated on real availability */}
+      <Section
+        title="Model Profiles"
+        description="Local models require Ollama (:11434) or LM Studio (:1234) running with the model pulled; cloud models require a stored API key."
+      >
         <div className="divide-y divide-line">
           {MODELS.map((m) => {
-            const active = m.id === modelId;
+            const selected = m.id === modelId;
+            const avail = getModelAvailability(m, doctor, localServers, providerTests);
+            const canSelect = !isLive || avail.available;
             return (
               <div key={m.id} className="flex items-center justify-between gap-4 py-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <StatusDot tone={m.local ? "success" : "neutral"} />
+                  <StatusDot tone={avail.available ? (m.local ? "success" : "accent") : "neutral"} />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-[13px] font-medium text-fg">
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-fg">
                       {m.label}
                       <Badge tone={m.local ? "success" : "neutral"}>{m.local ? "Local" : "BYOK"}</Badge>
+                      <Badge tone={avail.tone} mono>
+                        {avail.label}
+                      </Badge>
                     </div>
                     <div className="font-mono text-[11px] text-fg-subtle">
                       {m.provider} · {m.profile}.yaml
                     </div>
                   </div>
                 </div>
-                <Button size="sm" variant={active ? "accent" : "secondary"} onClick={() => setModel(m.id)}>
-                  {active ? "Active" : "Select"}
+                <Button
+                  size="sm"
+                  variant={selected ? (avail.available ? "accent" : "warning") : "secondary"}
+                  disabled={!canSelect && !selected}
+                  onClick={() => {
+                    if (canSelect) setModel(m.id);
+                  }}
+                >
+                  {selected
+                    ? avail.available
+                      ? "Active"
+                      : `Selected (${avail.label})`
+                    : canSelect
+                      ? "Select"
+                      : avail.label}
                 </Button>
               </div>
             );

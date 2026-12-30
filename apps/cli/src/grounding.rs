@@ -92,8 +92,17 @@ impl HybridSnapshot {
 }
 
 /// Capture platform accessibility snapshot + optional OCR on `raw`.
-pub fn collect_hybrid_snapshot(raw: &RawFrame, include_ocr: bool) -> HybridSnapshot {
-    let elements = collect_platform_a11y(64);
+pub fn collect_hybrid_snapshot(
+    raw: &RawFrame,
+    include_ocr: bool,
+    title: Option<&str>,
+    isolated: bool,
+) -> HybridSnapshot {
+    let elements = if isolated {
+        Vec::new()
+    } else {
+        collect_platform_a11y(64, title)
+    };
     let ocr_words = if include_ocr {
         extract_ocr_words(raw, 55)
     } else {
@@ -106,8 +115,8 @@ pub fn collect_hybrid_snapshot(raw: &RawFrame, include_ocr: bool) -> HybridSnaps
 }
 
 #[cfg(target_os = "linux")]
-fn collect_platform_a11y(max_nodes: usize) -> Vec<GroundableElement> {
-    freefall_platform_linux::a11y::snapshot_active_a11y(max_nodes)
+fn collect_platform_a11y(max_nodes: usize, _title: Option<&str>) -> Vec<GroundableElement> {
+    freefall_platform_linux::a11y::snapshot_for_window(max_nodes, _title)
         .into_iter()
         .map(|n| GroundableElement {
             id: n.id,
@@ -124,7 +133,7 @@ fn collect_platform_a11y(max_nodes: usize) -> Vec<GroundableElement> {
 }
 
 #[cfg(target_os = "windows")]
-fn collect_platform_a11y(max_nodes: usize) -> Vec<GroundableElement> {
+fn collect_platform_a11y(max_nodes: usize, _title: Option<&str>) -> Vec<GroundableElement> {
     freefall_platform_windows::a11y::snapshot_active_a11y(max_nodes)
         .into_iter()
         .map(|n| GroundableElement {
@@ -142,7 +151,7 @@ fn collect_platform_a11y(max_nodes: usize) -> Vec<GroundableElement> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn collect_platform_a11y(_max_nodes: usize) -> Vec<GroundableElement> {
+fn collect_platform_a11y(_max_nodes: usize, _title: Option<&str>) -> Vec<GroundableElement> {
     Vec::new()
 }
 

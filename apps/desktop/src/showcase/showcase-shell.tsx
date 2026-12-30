@@ -1,7 +1,7 @@
 import { AnimatePresence, LayoutGroup } from "framer-motion";
 import { Command, Eye, Moon, ShieldAlert, SlidersHorizontal, Sparkles, Sun, X } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { getIpcMode } from "../lib/ipc";
+import { useEffect, useRef, useState } from "react";
+import { ipc, getIpcMode } from "../lib/ipc";
 import { cn } from "../lib/utils";
 import { CONFIRMATION_EXAMPLES } from "../mock/data";
 import { useFreefall, type SurfaceId } from "../store/freefall";
@@ -62,12 +62,23 @@ export function ShowcaseShell() {
   // Hydrate real Rust config/doctor/profiles and poll live runtime snapshot
   useEffect(() => {
     void hydrateFromBackend();
+  }, [hydrateFromBackend]);
+  const taskActive = status === "thinking" || status === "acting" || status === "paused";
+  useEffect(() => {
     if (!isLive) return;
-    const timer = window.setInterval(() => {
-      void pollBackendSnapshot();
-    }, 450);
-    return () => window.clearInterval(timer);
-  }, [hydrateFromBackend, pollBackendSnapshot, isLive]);
+    let cancelled = false;
+    let timer: number;
+    const refresh = async () => {
+      await pollBackendSnapshot();
+      if (cancelled) return;
+      timer = window.setTimeout(refresh, taskActive ? 100 : 450);
+    };
+    timer = window.setTimeout(refresh, taskActive ? 100 : 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [pollBackendSnapshot, isLive, taskActive]);
 
   // Sync Tailwind dark class with theme preference
   useEffect(() => {
@@ -84,9 +95,21 @@ export function ShowcaseShell() {
     return () => mq.removeEventListener("change", apply);
   }, [theme]);
 
+  const [zoom, setZoom] = useState(() => Math.min(160, Math.max(70, Number(localStorage.getItem("ff.zoom")) || 100)));
+  useEffect(() => {
+    localStorage.setItem("ff.zoom", String(zoom));
+    if (isLive) void ipc("set_app_zoom", { percent: zoom }).catch((e) => useFreefall.setState({lastError: String(e)}));
+    else document.documentElement.style.zoom = String(zoom / 100);
+  }, [zoom, isLive]);
+
   // Global Double-Esc emergency stop + Ctrl+Shift+Space summon shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) {
+        e.preventDefault();
+        setZoom((z) => e.key === "0" ? 100 : Math.min(160, Math.max(70, z + (e.key === "-" ? -10 : 10))));
+        return;
+      }
       if (e.key === "Escape") {
         const now = Date.now();
         if (now - lastEsc.current < 450 && (status === "thinking" || status === "acting" || status === "paused")) {
@@ -120,7 +143,7 @@ export function ShowcaseShell() {
         <div className="flex items-center gap-2.5">
           <LogoMark className="h-5 w-5" />
           <span className="text-xs font-semibold tracking-[0.12em] text-fg">FREEFALL</span>
-          <Badge tone={isLive ? "success" : "neutral"}>{isLive ? "Live Rust" : "UI Preview"}</Badge>
+          <Badge tone={isLive ? "success" : "neutral"}>{isLive ? "Connected" : "UI Preview"}</Badge>
         </div>
 
         <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Navigation">
@@ -146,6 +169,7 @@ export function ShowcaseShell() {
         </nav>
 
         <div className="flex items-center gap-2">
+          <button className="ff-focus rounded px-1 text-xs text-fg-muted hover:text-fg" title="Ctrl + / Ctrl − to zoom · Ctrl 0 to reset" onClick={() => setZoom(100)}>{zoom}%</button>
           <span className="hidden items-center gap-1 text-2xs text-fg-subtle lg:flex">
             <Kbd>Esc</Kbd>
             <Kbd>Esc</Kbd> stop
@@ -186,7 +210,7 @@ export function ShowcaseShell() {
         <LayoutGroup>
           {/* Surface A: Floating Command Bar + Continuous Live Activity Log */}
           {surface === "command" && (
-            <div className="relative z-20 flex h-full w-full flex-col items-center justify-start gap-4 px-4 pt-[7vh]">
+            <div className="relative z-20 flex h-full w-full flex-col items-center justify-start gap-4 overflow-y-auto px-4 pb-6 pt-[5vh] [&>*]:shrink-0">
               <AnimatePresence mode="wait">
                 {commandOpen ? (
                   <CommandBar key="cmd-bar" onClose={() => setCommandOpen(false)} />

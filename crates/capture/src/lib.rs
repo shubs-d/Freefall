@@ -34,6 +34,8 @@ pub enum CaptureError {
 /// Metadata about the currently focused OS window for policy evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActiveWindowInfo {
+    /// Stable across title changes, scoped to a desktop session.
+    pub window_id: Option<String>,
     pub app: Option<String>,
     pub title: Option<String>,
     /// True on Windows when the foreground window belongs to an elevated (UIPI) process.
@@ -267,10 +269,33 @@ pub fn compute_tile_luma(img: &image::RgbImage) -> [u8; 64] {
     if w == 0 || h == 0 {
         return [0; 64];
     }
-    let raw = img.as_raw();
+    sample_tiles(img.as_raw(), w, h, 3)
+}
+
+/// Sample redacted capture pixels directly for settle checks that need no JPEG.
+pub fn raw_tile_luma(frame: &RawFrame) -> Result<[u8; 64], CaptureError> {
+    let (w, h) = (frame.width, frame.height);
+    let len = frame.rgba.len();
+    if w == 0
+        || h == 0
+        || (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            != Some(len)
+    {
+        return Err(CaptureError::InvalidFrame {
+            width: w,
+            height: h,
+            len,
+        });
+    }
+    Ok(sample_tiles(&frame.rgba, w, h, 4))
+}
+
+fn sample_tiles(raw: &[u8], w: u32, h: u32, channels: usize) -> [u8; 64] {
     let mut sums = [0u64; 64];
     let mut counts = [0u64; 64];
-    // Sample every 2nd pixel for speed while staying deterministic across identical frames.
+    // Sample roughly 128 points per axis.
     let step_x = (w / 128).max(1) as usize;
     let step_y = (h / 128).max(1) as usize;
     for y in (0..h as usize).step_by(step_y) {
@@ -278,7 +303,7 @@ pub fn compute_tile_luma(img: &image::RgbImage) -> [u8; 64] {
         for x in (0..w as usize).step_by(step_x) {
             let tx = ((x * 8) / w as usize).min(7);
             let tile = ty * 8 + tx;
-            let idx = (y * w as usize + x) * 3;
+            let idx = (y * w as usize + x) * channels;
             sums[tile] += u64::from(luma(&raw[idx..idx + 3]));
             counts[tile] += 1;
         }
@@ -368,6 +393,50 @@ mod tests {
             monitor: 0,
             layout_version: 1,
         }
+    }
+
+    #[test]
+    fn raw_samples_track_changes_and_reject_truncated_frames() {
+        let mut f = solid_raw(640, 360, [30, 70, 150]);
+        let before = raw_tile_luma(&f).expect("valid test frame");
+        f.rgba[..640 * 180 * 4].fill(255);
+        let after = raw_tile_luma(&f).expect("valid test frame");
+        assert_eq!(tile_change_ratio(&before, &after), 0.5);
+        assert_eq!(
+            after,
+            Keyframer::default()
+                .encode(f.clone(), None)
+                .expect("valid test frame")
+                .tile_luma
+        );
+        f.rgba.pop();
+        assert!(raw_tile_luma(&f).is_err());
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_settle_samples() {
+        let f = solid_raw(1920, 1080, [50, 100, 200]);
+        let kf = Keyframer {
+            max_long_edge: 960,
+            jpeg_quality: 68,
+        };
+        let frames = vec![f.clone(); 20];
+        let start = Instant::now();
+        for frame in frames {
+            std::hint::black_box(kf.encode(frame, None).expect("valid test frame"));
+        }
+        let full = start.elapsed() / 20;
+        let start = Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(
+                raw_tile_luma(std::hint::black_box(&f)).expect("valid test frame"),
+            );
+        }
+        eprintln!(
+            "per 1080p settle sample: JPEG {full:?}, raw {:?}",
+            start.elapsed() / 200
+        );
     }
 
     #[test]

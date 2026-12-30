@@ -122,7 +122,7 @@ pub fn build_single_provider(
             let key = OsKeychain.get(account)?;
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
-            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let egress = EgressClient::for_provider(EgressPolicy::new(origins, true))?;
             let prov = if base_url_override.is_none() && profile_caps.is_none() {
                 OpenAiCompatProvider::groq(model, key, egress)?
             } else {
@@ -155,18 +155,27 @@ pub fn build_single_provider(
                     .and_then(|p| p.default_base_url.clone())
                     .unwrap_or_else(|| cfg.provider.base_url.clone()),
             };
-            let account = account_override
-                .map(ToOwned::to_owned)
-                .or_else(|| cfg.provider.api_key_account.clone());
+            let loopback = EgressPolicy::is_loopback(&base_url);
+            let account = account_override.map(ToOwned::to_owned).or_else(|| {
+                if loopback && base_url.port() == Some(11434) {
+                    None
+                } else {
+                    cfg.provider.api_key_account.clone()
+                }
+            });
             let key = match account {
                 Some(acc) => Some(OsKeychain.get(&acc)?),
                 None => None,
             };
             let mut origins = cfg.allowed_egress_origins();
             origins.push(base_url.origin());
-            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let egress = EgressClient::for_provider(EgressPolicy::new(origins, true))?;
             Arc::new(OpenAiCompatProvider::new(
-                "openai-compat",
+                if loopback && base_url.port() == Some(11434) {
+                    "ollama"
+                } else {
+                    "openai-compat"
+                },
                 base_url,
                 model,
                 key,
@@ -201,7 +210,7 @@ pub fn build_single_provider(
                     .origin()
             });
             origins.push(origin);
-            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let egress = EgressClient::for_provider(EgressPolicy::new(origins, true))?;
             let mut prov = AnthropicProvider::new(model, key, egress)?;
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
@@ -228,7 +237,7 @@ pub fn build_single_provider(
                     .origin()
             });
             origins.push(origin);
-            let egress = EgressClient::new(EgressPolicy::new(origins, true))?;
+            let egress = EgressClient::for_provider(EgressPolicy::new(origins, true))?;
             let mut prov = GeminiProvider::new(model, key, egress)?;
             if let Some(u) = base_url {
                 prov = prov.with_base_url(u);
@@ -351,15 +360,62 @@ pub fn resolve_host_environment(
     }
 }
 
+const CLOSE_REASON: &str = "Window close and application quit shortcuts are reserved for the user";
+fn allow_confirmed_close(restricted_shortcuts: &mut [RestrictedShortcutRule], prompt: &str) {
+    // Only a direct close request may propose the Omarchy close binding.
+    if matches!(
+        prompt
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_ascii_lowercase()
+            .as_str(),
+        "close window" | "close the window" | "close this window" | "close active window"
+    ) {
+        for rule in restricted_shortcuts {
+            if rule.reason == CLOSE_REASON
+                && freefall_policy::normalize_shortcut_combo(&rule.keys)
+                    == freefall_policy::normalize_shortcut_combo("Super+W")
+            {
+                rule.deny = false;
+                rule.reason = "Confirm closing the focused window".into();
+            }
+        }
+    }
+}
+
 fn env_restricted_rules(env: &ResolvedEnvironment) -> Vec<RestrictedShortcutRule> {
-    env.profile
-        .restricted_shortcuts
-        .iter()
-        .map(|r| RestrictedShortcutRule {
-            keys: r.keys.clone(),
-            reason: r.reason.clone(),
-            deny: r.policy_action == RestrictedPolicyAction::Deny,
+    // The compositor may have several close bindings. A single navigation
+    // shortcut cannot represent all of them, and user overrides can replace rules.
+    let mut blocked = vec!["Super+Q", "Super+W", "Alt+F4", "Ctrl+Q"];
+    blocked.extend(
+        env.live_bindings
+            .iter()
+            .filter(|b| {
+                let dispatcher = b.dispatcher.to_ascii_lowercase();
+                dispatcher.contains("killactive")
+                    || dispatcher.contains("dispatcher(close)")
+                    || b.description.to_ascii_lowercase().contains("close window")
+            })
+            .map(|b| b.keys.as_str()),
+    );
+    blocked
+        .into_iter()
+        .filter(|keys| !keys.is_empty())
+        .map(|keys| RestrictedShortcutRule {
+            keys: keys.to_string(),
+            reason: CLOSE_REASON.into(),
+            deny: true,
         })
+        .chain(
+            env.profile
+                .restricted_shortcuts
+                .iter()
+                .map(|r| RestrictedShortcutRule {
+                    keys: r.keys.clone(),
+                    reason: r.reason.clone(),
+                    deny: r.policy_action == RestrictedPolicyAction::Deny,
+                }),
+        )
         .collect()
 }
 
@@ -374,7 +430,90 @@ fn env_clipboard_shortcuts(opts: &AgentOptions) -> ClipboardShortcuts {
 }
 
 pub async fn exec(args: RunArgs) -> Result<(), RunError> {
+    exec_with_routing(args, false).await
+}
+
+pub async fn exec_with_routing(mut args: RunArgs, local_only: bool) -> Result<(), RunError> {
+    if matches!(
+        args.prompt.trim().to_ascii_lowercase().as_str(),
+        "stop" | "cancel" | "pause" | "resume"
+    ) && !args.dry_run
+        && !args.guide
+        && args.fixture.is_none()
+    {
+        return Err(RunError::Platform(
+            "no running task in this session; no model called".into(),
+        ));
+    }
+    let workflow = args
+        .prompt
+        .trim()
+        .strip_prefix("/workflow")
+        .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        .map(str::trim);
+    let offline = workflow.and_then(|s| {
+        s.strip_prefix("--local")
+            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+    });
     let paths = AppPaths::detect()?;
+    #[cfg(target_os = "linux")]
+    let selected = std::env::home_dir()
+        .map(|home| {
+            crate::workflow_router::selected_photo(
+                &args.prompt,
+                &home,
+                &paths.data_dir.join("workflows"),
+            )
+        })
+        .transpose()
+        .map_err(RunError::Platform)?
+        .flatten();
+    #[cfg(target_os = "linux")]
+    let cutout = if selected.is_some() {
+        Some(args.prompt.clone())
+    } else {
+        crate::workflow_router::natural_cutout(&args.prompt, &paths.data_dir.join("workflows"))
+            .map_err(RunError::Platform)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let cutout: Option<String> = None;
+    let local_only = local_only || offline.is_some() || cutout.is_some();
+    let workflow = offline.map(str::trim).or(workflow).or(cutout.as_deref());
+    // Explicit model routing keeps the cloud benchmark comparable after adding local plans.
+    let ollama = workflow.and_then(|goal| goal.strip_prefix("--ollama "));
+    if ollama.is_some() {
+        if local_only
+            || args.fallback_provider.is_some()
+            || args.base_url.is_some()
+            || args.api_key_account.is_some()
+            || args.provider == Some(ProviderArg::Fake)
+        {
+            return Err(RunError::Platform(
+                "Ollama workflow mode requires the local server without overrides or fallback"
+                    .into(),
+            ));
+        }
+        args.provider = Some(ProviderArg::OpenaiCompat);
+        args.model = Some("qwen3-vl:4b".into());
+        args.base_url = Some("http://127.0.0.1:11434/v1".into());
+    }
+    let model_goal = ollama.or_else(|| workflow.and_then(|goal| goal.strip_prefix("--model ")));
+    let workflow = model_goal.map(str::trim).or(workflow);
+    if let Some(goal) = workflow
+        && (goal.is_empty()
+            || !cfg!(target_os = "linux")
+            || args.dry_run
+            || args.guide
+            || args.sandbox_xvfb
+            || args.display.is_some()
+            || args.backend == BackendArg::X11
+            || args.fixture.is_some()
+            || (!local_only && matches!(args.provider, None | Some(ProviderArg::Fake))))
+    {
+        return Err(RunError::Platform(
+            "Use /workflow followed by a task in live Linux mode with a model provider".into(),
+        ));
+    }
     let cfg = Config::load_or_default(&paths.config_file())?;
     let audit_dir = args.audit_dir.clone().unwrap_or_else(|| paths.audit_dir());
 
@@ -382,10 +521,48 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         matches!(args.provider, Some(ProviderArg::OpenaiCompat))
             .then_some(cfg.provider.model.as_str())
     });
-    let profile = find_matching_profile(args.provider, model_hint);
-    let (provider, force_dry) = build_provider(&args, profile.as_ref(), &cfg)?;
+    #[cfg(target_os = "linux")]
+    let local = crate::local::route(&args, local_only);
+    #[cfg(not(target_os = "linux"))]
+    let local: Option<()> = None;
+    #[cfg(target_os = "linux")]
+    let plan = workflow.filter(|_| model_goal.is_none()).and_then(|goal| {
+        selected
+            .or_else(|| crate::workflow_router::route(goal))
+            .or_else(|| {
+                // --local-only accepts explicit grammar only, never a learned interpretation.
+                if local_only {
+                    None
+                } else {
+                    crate::recipes::lookup(&paths.data_dir, goal)
+                }
+            })
+    });
+    #[cfg(not(target_os = "linux"))]
+    let plan: Option<()> = None;
+    let native = local.is_some() || plan.is_some();
+    if local_only && !native {
+        return Err(RunError::Platform(
+            "no matching native command on this desktop; no model called".into(),
+        ));
+    }
+    let profile = if native {
+        None
+    } else {
+        find_matching_profile(args.provider, model_hint)
+    };
+    let (provider, force_dry) = if native {
+        (None, false)
+    } else {
+        let (provider, dry) = build_provider(&args, profile.as_ref(), &cfg)?;
+        (Some(provider), dry)
+    };
+    let provider_info = provider
+        .as_ref()
+        .map(|p| (p.name(), p.model_id()))
+        .unwrap_or(("local", "hyprland"));
 
-    let web_egress = if cfg.egress.allow_web_tools {
+    let web_egress = if workflow.is_none() && local.is_none() && cfg.egress.allow_web_tools {
         Some(EgressClient::new(EgressPolicy::new(
             cfg.allowed_egress_origins(),
             true,
@@ -401,24 +578,30 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         .map(|r| Rect::new(r.x, r.y, r.w, r.h))
         .collect();
 
-    let narrator = Arc::new(TtsNarrator::new(
-        args.tts || cfg.voice.tts_enabled,
-        cfg.voice.tts_binary.clone(),
-    ));
+    let narrator = (args.tts || cfg.voice.tts_enabled)
+        .then(|| Arc::new(TtsNarrator::new(true, cfg.voice.tts_binary.clone())));
 
     let preset = args
         .preset
         .or_else(|| profile.as_ref().map(|p| p.recommended_preset))
         .unwrap_or(cfg.preset);
 
-    let resolved_env = resolve_host_environment(None, Some("Ctrl+Shift+Space"));
-    let restricted_shortcuts = env_restricted_rules(&resolved_env);
+    // Semantic workflows never synthesize keyboard input or use environment hints.
+    let resolved_env = workflow
+        .is_none()
+        .then(|| resolve_host_environment(None, Some("Ctrl+Shift+Space")));
+    let mut restricted_shortcuts = resolved_env
+        .as_ref()
+        .map(env_restricted_rules)
+        .unwrap_or_default();
 
+    allow_confirmed_close(&mut restricted_shortcuts, &args.prompt);
     let opts = AgentOptions {
         prompt: args.prompt.clone(),
         preset,
         max_steps: args.max_steps,
         dry_run: args.dry_run || force_dry,
+        isolated_display: args.sandbox_xvfb || args.display.is_some(),
         guide_mode: args.guide,
         auto_approve_sensitive: args.auto_approve_sensitive,
         policy_rules: PolicyRules {
@@ -433,9 +616,13 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         protected_rects: Vec::new(),
         notes_store: Some(AppNotesStore::new(paths.notes_dir())),
         web_egress,
-        tts: Some(narrator),
+        tts: narrator,
         profile,
-        env_profile: Some(resolved_env.profile),
+        env_profile: if args.display.is_some() || args.sandbox_xvfb {
+            None
+        } else {
+            resolved_env.map(|env| env.profile)
+        },
     };
 
     let (session, bus, shared_bus_held) = match args.external_bus {
@@ -476,8 +663,8 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         session,
         EventKind::SessionStarted {
             task,
-            provider: provider.name().to_owned(),
-            model: provider.model_id().to_owned(),
+            provider: provider_info.0.to_owned(),
+            model: provider_info.1.to_owned(),
         },
     );
     bus.publish(
@@ -509,17 +696,26 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
         args.backend
     };
 
-    let (outcome, timings) = if opts.dry_run {
-        agent::run_dry(provider.as_ref(), &opts, &rt).await?
-    } else {
-        run_platform_live(
-            provider.as_ref(),
-            effective_backend,
-            effective_display,
-            &opts,
-            &rt,
-        )
-        .await?
+    let (outcome, timings) = match (provider.as_deref(), local) {
+        #[cfg(target_os = "linux")]
+        (None, Some(intent)) => crate::local::run(intent, &opts, &rt),
+        #[cfg(target_os = "linux")]
+        (provider, _) if workflow.is_some() && !opts.dry_run => {
+            crate::workflows::run(
+                provider,
+                plan,
+                workflow.unwrap_or_default(),
+                paths.data_dir.join("workflows"),
+                &opts,
+                &rt,
+            )
+            .await
+        }
+        (Some(provider), _) if opts.dry_run => agent::run_dry(provider, &opts, &rt).await?,
+        (Some(provider), _) => {
+            run_platform_live(provider, effective_backend, effective_display, &opts, &rt).await?
+        }
+        _ => unreachable!("local or provider required"),
     };
 
     if let Some(ref mut g) = xvfb_guard {
@@ -548,7 +744,7 @@ pub async fn exec(args: RunArgs) -> Result<(), RunError> {
 
     print_summary(
         session,
-        provider.as_ref(),
+        provider_info,
         &outcome,
         &timings,
         &audit_path,
@@ -699,7 +895,7 @@ async fn run_platform_live(
 
 fn print_summary(
     session: SessionId,
-    provider: &dyn Provider,
+    provider: (&str, &str),
     outcome: &Outcome,
     timings: &[StepTiming],
     audit_path: &std::path::Path,
@@ -708,12 +904,7 @@ fn print_summary(
 ) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "session:  {session}");
-    let _ = writeln!(
-        out,
-        "provider: {} ({})",
-        provider.name(),
-        provider.model_id()
-    );
+    let _ = writeln!(out, "provider: {} ({})", provider.0, provider.1);
     let _ = writeln!(out, "outcome:  {outcome:?}");
     if !timings.is_empty() {
         let total_cost: f64 = timings.iter().map(|t| t.cost_usd).sum();
@@ -721,10 +912,11 @@ fn print_summary(
         for t in timings {
             let _ = writeln!(
                 out,
-                "  step {:<2} cap={}ms enc={}ms ttft={}ms 1st_act={}ms model={}ms act={}ms settle={}ms total={}ms tokens=({}in/{}out/{}cached)",
+                "  step {:<2} cap={}ms enc={}ms ground={}ms ttft={}ms 1st_act={}ms model={}ms act={}ms settle={}ms total={}ms tokens=({}in/{}out/{}cached)",
                 t.step,
                 t.capture_ms,
                 t.encode_ms,
+                t.grounding_ms,
                 t.ttft_ms,
                 t.first_action_ms,
                 t.model_ms,
@@ -742,4 +934,50 @@ fn print_summary(
         "audit:    {} ({logged} events, chain verified: {verified})",
         audit_path.display()
     );
+}
+
+#[test]
+fn desktop_policy_denies_window_close_shortcuts() {
+    use freefall_policy::{ActionContext, PolicyEngine, PolicyOutcome, ProposedAction};
+    let env = resolve_host_environment(None, None);
+    let engine = PolicyEngine::with_rules(PolicyRules {
+        restricted_shortcuts: env_restricted_rules(&env),
+        ..Default::default()
+    });
+    for combo in ["SUPER+q", "Meta+W", "Alt+F4", "CTRL+Q"] {
+        assert!(
+            matches!(
+                engine.evaluate(
+                    ProposedAction::PressKey {
+                        combo: combo.into()
+                    },
+                    &ActionContext::default()
+                ),
+                PolicyOutcome::Deny { .. }
+            ),
+            "{combo}"
+        );
+    }
+}
+
+#[test]
+fn explicit_close_only_confirms_super_w() {
+    use freefall_policy::{ActionContext, PolicyEngine, PolicyOutcome, ProposedAction};
+    let mut restricted_shortcuts = env_restricted_rules(&resolve_host_environment(None, None));
+    allow_confirmed_close(&mut restricted_shortcuts, "Close this window.");
+    let engine = PolicyEngine::with_rules(PolicyRules {
+        restricted_shortcuts,
+        ..Default::default()
+    });
+    let evaluate = |keys: &str| {
+        engine.evaluate(
+            ProposedAction::PressKey { combo: keys.into() },
+            &ActionContext::default(),
+        )
+    };
+    assert!(matches!(
+        evaluate("Super+W"),
+        PolicyOutcome::NeedsConfirmation(_)
+    ));
+    assert!(matches!(evaluate("Super+Q"), PolicyOutcome::Deny { .. }));
 }

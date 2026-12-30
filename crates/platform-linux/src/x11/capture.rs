@@ -176,6 +176,7 @@ impl CaptureBackend for X11Capture {
         });
 
         ActiveWindowInfo {
+            window_id: Some(win.to_string()),
             app,
             title,
             is_elevated: false,

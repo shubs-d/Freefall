@@ -27,6 +27,9 @@ enum Command {
     Run {
         /// Prompt or instruction for the agent.
         prompt: String,
+        /// Only run supported native commands. Never construct a model provider.
+        #[arg(long, conflicts_with_all=["dry_run","guide","fixture","sandbox_xvfb","display","provider","fallback_provider"])]
+        local_only: bool,
         /// Model provider adapter (defaults to `fake` when omitted or when `--fixture` is passed).
         #[arg(long, value_enum)]
         provider: Option<ProviderArg>,
@@ -175,6 +178,7 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let res = match cli.command {
         Command::Run {
+            local_only,
             prompt,
             provider,
             model,
@@ -193,29 +197,32 @@ async fn main() -> ExitCode {
             auto_approve_sensitive,
             fixture,
             audit_dir,
-        } => run::exec(run::RunArgs {
-            prompt,
-            provider,
-            model,
-            fallback_provider,
-            fallback_model,
-            base_url,
-            api_key_account,
-            backend,
-            display,
-            dry_run,
-            guide,
-            sandbox_xvfb,
-            tts,
-            max_steps,
-            preset: preset.map(Into::into),
-            auto_approve_sensitive,
-            fixture,
-            audit_dir,
-            external_bus: None,
-            external_gate: None,
-            out_timings: None,
-        })
+        } => run::exec_with_routing(
+            run::RunArgs {
+                prompt,
+                provider,
+                model,
+                fallback_provider,
+                fallback_model,
+                base_url,
+                api_key_account,
+                backend,
+                display,
+                dry_run,
+                guide,
+                sandbox_xvfb,
+                tts,
+                max_steps,
+                preset: preset.map(Into::into),
+                auto_approve_sensitive,
+                fixture,
+                audit_dir,
+                external_bus: None,
+                external_gate: None,
+                out_timings: None,
+            },
+            local_only,
+        )
         .await
         .map_err(Into::into),
         Command::Voice {

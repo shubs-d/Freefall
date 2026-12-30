@@ -44,8 +44,15 @@ pub fn probe_default_input_device() -> Result<MicDeviceSummary, VoiceError> {
 #[derive(Debug, Clone)]
 pub enum VoiceOutput {
     SpeechStarted(UtteranceId),
-    Partial { id: UtteranceId, text: String },
-    Final { id: UtteranceId, text: String },
+    Partial {
+        id: UtteranceId,
+        text: String,
+    },
+    /// Empty text resets the UI after unrecognized speech and must never launch a task.
+    Final {
+        id: UtteranceId,
+        text: String,
+    },
 }
 
 /// Handle to a running background microphone + VAD + STT listener.
@@ -259,8 +266,12 @@ async fn process_vad_event(
                 let _ = out_tx.send(VoiceOutput::Partial { id, text }).await;
             }
         }
-        VadEvent::SpeechEnd { id, pcm } => match stt.transcribe(&pcm).await {
-            Ok(text) if !text.is_empty() => {
+        VadEvent::SpeechEnd { id, pcm } => {
+            let text = stt.transcribe(&pcm).await.unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "utterance STT failed");
+                String::new()
+            });
+            if !text.is_empty() {
                 bus.publish(
                     session,
                     EventKind::TranscriptFinal {
@@ -268,12 +279,8 @@ async fn process_vad_event(
                         text: text.clone(),
                     },
                 );
-                let _ = out_tx.send(VoiceOutput::Final { id, text }).await;
             }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(error = %err, "utterance STT failed");
-            }
-        },
+            let _ = out_tx.send(VoiceOutput::Final { id, text }).await;
+        }
     }
 }

@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Terminal, Trash2 } from "lucide-react";
+import { ArrowDownToLine, CheckCircle2, CircleAlert, Loader2, PauseCircle, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn, formatMs } from "../../lib/utils";
 import { useFreefall, type AgentStatus, type LogEntry } from "../../store/freefall";
@@ -51,7 +51,16 @@ export function ActivityLogPanel() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const effectiveStatus: AgentStatus = status === "idle" && listening ? "listening" : status;
+  const progress = useFreefall((s) => s.taskProgress);
+  const caption = useFreefall((s) => s.caption);
+  const result = useFreefall((s) => s.lastOutcome);
+  const tokens = useFreefall((s) => s.telemetry.tokens);
+  const running = status === "thinking" || status === "acting";
+  const paused = status === "paused";
+  const failed = status === "stopped" && progress?.outcome_kind === "failed";
   const stateMeta = STATE_META[effectiveStatus];
+  const Icon = running ? Loader2 : paused ? PauseCircle : status === "done" ? CheckCircle2 : CircleAlert;
+  const message = paused ? "Paused · Waiting for you" : running ? caption : result;
 
   const filtered = filter === "all" ? log : log.filter((item) => item.category === filter);
 
@@ -83,7 +92,7 @@ export function ActivityLogPanel() {
           </span>
           <Badge tone={stateMeta.tone}>
             <StatusDot tone={stateMeta.tone} pulse={stateMeta.pulse} />
-            {stateMeta.label}
+            {failed ? "Failed" : stateMeta.label}
           </Badge>
         </div>
 
@@ -150,6 +159,31 @@ export function ActivityLogPanel() {
           )}
         </div>
       </header>
+
+      {progress && message && (
+        <div className="flex shrink-0 items-start gap-2.5 border-b border-line bg-fg/[0.025] px-3.5 py-3">
+          <Icon
+            aria-hidden
+            className={cn(
+              "mt-0.5 h-4 w-4 shrink-0",
+              running ? "text-accent-ink motion-safe:animate-spin" :
+                paused ? "text-warning" : status === "done" ? "text-success" : "text-danger"
+            )}
+          />
+          <div className="min-w-0 flex-1">
+            <div role="status" aria-live="polite" className="max-h-20 overflow-auto whitespace-pre-wrap break-words text-xs font-medium text-fg">
+              {message}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-x-2 text-2xs text-fg-muted">
+              {progress.route && <span>{progress.route}</span>}
+              {!running && !paused && tokens > 0 && <span>· {tokens.toLocaleString()} tokens</span>}
+            </div>
+          </div>
+          <span className="ff-num shrink-0 font-mono text-xs tabular-nums text-fg-muted">
+            {formatMs(progress.elapsed_ms)}
+          </span>
+        </div>
+      )}
 
       {/* Continuous Scrollable Log Feed */}
       <div

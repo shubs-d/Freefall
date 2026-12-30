@@ -26,7 +26,7 @@ pub enum EgressError {
 }
 
 /// Allowlist policy enforced before dialing and on every HTTP redirect.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EgressPolicy {
     pub allowed_origins: Vec<Origin>,
     pub allow_loopback: bool,
@@ -84,6 +84,23 @@ pub struct EgressClient {
 }
 
 impl EgressClient {
+    /// Reuse the last provider connection pool across desktop/voice tasks.
+    /// Never share across egress policies. Credentials live on individual requests.
+    pub fn for_provider(policy: EgressPolicy) -> Result<Self, EgressError> {
+        static LAST: std::sync::Mutex<Option<EgressClient>> = std::sync::Mutex::new(None);
+        let Ok(mut slot) = LAST.lock() else {
+            return Self::new(policy);
+        };
+        if let Some(client) = slot.as_ref()
+            && client.policy() == &policy
+        {
+            return Ok(client.clone());
+        }
+        let client = Self::new(policy)?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
     pub fn new(policy: EgressPolicy) -> Result<Self, EgressError> {
         let policy = Arc::new(policy);
         let redirect_policy = Arc::clone(&policy);

@@ -56,6 +56,9 @@ pub enum ProposedAction {
         h: f64,
     },
     ReadScreen,
+    WorkspaceFile {
+        operation: String,
+    },
     OpenApp {
         app: String,
     },
@@ -139,6 +142,7 @@ impl ProposedAction {
                 format!("Zoom ({x:.0},{y:.0} {w:.0}x{h:.0})")
             }
             ProposedAction::ReadScreen => "Read screen (a11y + OCR)".into(),
+            ProposedAction::WorkspaceFile { operation } => format!("Workflow file: {operation}"),
             ProposedAction::OpenApp { app } => format!("Open app '{app}'"),
             ProposedAction::FocusWindow { target } => format!("Focus window '{target}'"),
             ProposedAction::RememberAppNote { app, .. } => format!("Save app note for '{app}'"),

@@ -29,8 +29,10 @@ freefall-types.workspace = true
 freefall-voice.workspace = true
 futures.workspace = true
 image.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -41,6 +43,8 @@ url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freefall-platform-linux.workspace = true
+regex = "1"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 freefall-platform-windows.workspace = true

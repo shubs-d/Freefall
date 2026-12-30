@@ -30,8 +30,8 @@ impl Default for VadConfig {
             start_rms: 0.018,
             continue_rms: 0.011,
             min_speech_ms: 240,
-            end_silence_ms: 600,
-            partial_interval_ms: 1100,
+            end_silence_ms: 420,
+            partial_interval_ms: 1600,
             max_utterance_ms: 18_000,
         }
     }
@@ -72,6 +72,9 @@ impl VadStateMachine {
     /// `Some(false)` = released, `None` = hands-free automatic VAD).
     pub fn set_push_to_talk(&mut self, state: Option<bool>) -> Option<VadEvent> {
         let prev = self.ptt_forced;
+        if self.active_id.is_none() && state != prev {
+            self.buffer.clear();
+        }
         self.ptt_forced = state;
         if prev == Some(true) && state == Some(false) {
             return self.flush_active();
@@ -104,12 +107,16 @@ impl VadStateMachine {
                 if is_voiced {
                     let id = UtteranceId::new();
                     self.active_id = Some(id);
-                    self.buffer.clear();
                     self.buffer.extend_from_slice(chunk);
                     self.voiced_samples = chunk.len();
                     self.trailing_silent_samples = 0;
                     self.samples_since_partial = chunk.len();
                     out.push(VadEvent::SpeechStart { id });
+                } else if self.ptt_forced.is_none() {
+                    // Keep quiet initial consonants without recording outside push-to-talk.
+                    self.buffer.extend_from_slice(chunk);
+                    let excess = self.buffer.len().saturating_sub(ms_to_samples(100));
+                    self.buffer.drain(..excess);
                 }
                 continue;
             }
@@ -126,7 +133,10 @@ impl VadStateMachine {
             }
 
             let partial_samples = ms_to_samples(self.cfg.partial_interval_ms);
-            if self.samples_since_partial >= partial_samples {
+            if is_voiced
+                && self.samples_since_partial >= partial_samples
+                && self.buffer.len() < ms_to_samples(self.cfg.max_utterance_ms)
+            {
                 self.samples_since_partial = 0;
                 out.push(VadEvent::PartialWindow {
                     id,
@@ -149,7 +159,10 @@ impl VadStateMachine {
 
     /// Force-finalize any in-progress utterance (e.g. on stream close or PTT release).
     pub fn flush_active(&mut self) -> Option<VadEvent> {
-        let id = self.active_id.take()?;
+        let Some(id) = self.active_id.take() else {
+            self.buffer.clear();
+            return None;
+        };
         let pcm = std::mem::take(&mut self.buffer);
         let voiced = self.voiced_samples;
         self.voiced_samples = 0;
@@ -185,6 +198,22 @@ pub fn frame_rms(samples: &[i16]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onset_preserves_only_recent_audio_in_hands_free_mode() {
+        for mode in [None, Some(true)] {
+            let mut vad = VadStateMachine::new(VadConfig::default());
+            vad.push_samples(&[20; 3200]);
+            vad.set_push_to_talk(mode);
+            vad.push_samples(&[4000; 6400]);
+            let Some(VadEvent::SpeechEnd { pcm, .. }) = vad.flush_active() else {
+                panic!("missing speech");
+            };
+            let prefix = if mode.is_none() { 1600 } else { 0 };
+            assert_eq!(pcm.len(), prefix + 6400);
+            assert!(pcm[..prefix].iter().all(|s| *s == 20));
+        }
+    }
 
     #[test]
     fn vad_detects_speech_emits_partial_and_finalizes_after_silence() {

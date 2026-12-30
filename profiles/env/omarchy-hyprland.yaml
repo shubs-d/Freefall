@@ -69,7 +69,7 @@ restricted_shortcuts:
     policy_action: "deny"
 
 custom_instructions:
-  - "Windows are tiled without titlebars or close buttons; always use Super+W to close and Super+Arrows to switch focus."
+  - "Use focus_window to switch applications. Only for an explicit close window request, use Super+W. Never use a quit shortcut to finish a task. Finish the task with done."
   - "Use Super+C / Super+V for copy and paste universally (including inside terminals)."
   - "Prefer the listed launch shortcuts or Super+Space launcher over hunting for desktop icons."
   - "Check the active window class and workspace in the per-frame context before issuing shortcuts."

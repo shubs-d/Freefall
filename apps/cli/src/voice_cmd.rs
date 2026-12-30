@@ -1,17 +1,17 @@
 //! `freefall voice`: real-time voice-controlled computer-use session (Requirements R2, R3, R5).
 //!
 //! Captures live microphone audio (`cpal`), runs VAD + Whisper STT (local `voxtype`/`whisper.cpp`
-//! by default, or cloud Groq `whisper-large-v3-turbo`), dispatches Requirement R3 safe speculative
-//! actions on partial transcripts while you are still speaking, executes the full task on your
+//! by default, or cloud Groq `whisper-large-v3-turbo`), stages candidate
+//! intents on partial transcripts while you are still speaking, executes the full task on your
 //! live desktop (Wayland or X11), and listens continuously during actuation so spoken corrections
 //! ("no, click the other tab") steer the running task mid-flight!
 
-use crate::agent::{self};
 use crate::run::{self, BackendArg, RunArgs};
 use crate::{PresetArg, ProviderArg};
 use clap::ValueEnum;
 use freefall_core::{AppPaths, Config, EventBus, KeyStore, OsKeychain};
 use freefall_providers::{EgressClient, EgressPolicy};
+use freefall_types::ActuationGate;
 use freefall_types::{EventKind, SessionId};
 use freefall_voice::{
     ChainStt, CloudWhisperStt, LocalWhisperStt, ReconcileDecision, SpeculativeIntent, SttEngine,
@@ -64,6 +64,19 @@ pub fn build_stt_engine(
         let cloud = CloudWhisperStt::groq(key, lang.clone(), egress)?;
         Ok(Arc::new(cloud))
     };
+
+    // Prefer the installed English worker. Never send its failed requests to a cloud fallback.
+    if !matches!(mode, SttModeArg::Groq)
+        && cfg.voice.whisper_model_path.is_none()
+        && lang.as_deref() == Some("en")
+        && let Some(engine) = freefall_voice::ResidentWhisper::discover()
+    {
+        let primary: Arc<dyn SttEngine> = Arc::new(engine);
+        if let Ok(fallback) = LocalWhisperStt::discover(None, Some("en")) {
+            return Ok(Arc::new(ChainStt::new(primary, Arc::new(fallback))));
+        }
+        return Ok(primary);
+    }
 
     match mode {
         SttModeArg::Local => {
@@ -216,6 +229,7 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
 
     // Hands-free continuous VAD loop with real-time mid-task voice steering!
     let mut speculated: Option<SpeculativeIntent> = None;
+    let mut gate = Arc::new(ActuationGate::new());
     let mut active_task: Option<(
         SessionId,
         tokio::task::JoinHandle<Result<(), run::RunError>>,
@@ -246,6 +260,12 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
                     if let VoiceOutput::Final { text, .. } = ev {
                         let trimmed = text.trim();
                         if !trimmed.is_empty() {
+                            match trimmed.trim_end_matches(['.', '!']).to_ascii_lowercase().as_str(){
+                                "stop" | "cancel" => { gate.stop(); continue; }
+                                "pause" => { gate.pause(); continue; }
+                                "resume" => { gate.resume(); continue; }
+                                _=>{}
+                            }
                             let _ = writeln!(io::stdout().lock(), "[mid-task voice steering] {trimmed}");
                             bus.publish(
                                 *running_session,
@@ -302,6 +322,7 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
 
                         let _ = writeln!(io::stdout().lock(), "[command] {trimmed}");
                         let session_id = SessionId::new();
+                        gate=Arc::new(ActuationGate::new());
                         let run_args = RunArgs {
                             prompt: trimmed.to_owned(),
                             provider: Some(args.provider),
@@ -322,7 +343,7 @@ pub async fn exec(args: VoiceCmdArgs) -> Result<(), Box<dyn std::error::Error + 
                             fixture: None,
                             audit_dir: None,
                             external_bus: Some((session_id, Arc::clone(&bus))),
-                            external_gate: None,
+                            external_gate: Some(gate.clone()),
                             out_timings: None,
                         };
                         active_task = Some((session_id, tokio::spawn(run::exec(run_args))));
@@ -427,20 +448,6 @@ async fn handle_idle_voice_event(
 }
 
 fn apply_safe_speculation(intent: &SpeculativeIntent) {
-    match intent {
-        SpeculativeIntent::OpenApp { app } => {
-            let msg = agent::launch_desktop_app(app);
-            let _ = writeln!(io::stdout().lock(), "  [R3 speculative prefetch] {msg}");
-        }
-        SpeculativeIntent::FocusWindow { target } => {
-            let msg = agent::focus_desktop_window(target);
-            let _ = writeln!(io::stdout().lock(), "  [R3 speculative prefetch] {msg}");
-        }
-        SpeculativeIntent::Scroll { delta_y } => {
-            let _ = writeln!(
-                io::stdout().lock(),
-                "  [R3 speculative prefetch] pre-staged safe scroll ({delta_y})"
-            );
-        }
-    }
+    // A partial transcript may be negated or corrected. Stage only the intent.
+    let _ = writeln!(io::stdout().lock(), "  [voice] staged {intent:?}");
 }
