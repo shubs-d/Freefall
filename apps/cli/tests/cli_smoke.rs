@@ -81,7 +81,11 @@ fn unsupported_local_request_never_falls_back_to_inference() {
         .output()
         .expect("run unmatched workflow");
     assert!(!unmatched.status.success());
-    assert!(String::from_utf8_lossy(&unmatched.stderr).contains("no model called"));
+    let stderr = String::from_utf8_lossy(&unmatched.stderr);
+    assert!(
+        stderr.contains("no model called"),
+        "unexpected stderr: {stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]

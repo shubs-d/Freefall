@@ -479,6 +479,11 @@ pub async fn exec_with_routing(mut args: RunArgs, local_only: bool) -> Result<()
     let cutout: Option<String> = None;
     let local_only = local_only || offline.is_some() || cutout.is_some();
     let workflow = offline.map(str::trim).or(workflow).or(cutout.as_deref());
+    if local_only && workflow.is_some() && !cfg!(target_os = "linux") {
+        return Err(RunError::Platform(
+            "local workflows currently require Linux; no model called".into(),
+        ));
+    }
     // Explicit model routing keeps the cloud benchmark comparable after adding local plans.
     let ollama = workflow.and_then(|goal| goal.strip_prefix("--ollama "));
     if ollama.is_some() {
