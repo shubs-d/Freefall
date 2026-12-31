@@ -105,6 +105,13 @@ export function ShowcaseShell() {
   // Global Double-Esc emergency stop + Ctrl+Shift+Space summon shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isLive && e.ctrlKey && e.shiftKey && (e.code === "KeyH" || e.key.toLowerCase() === "h")) {
+        e.preventDefault();
+        const voice = useFreefall.getState();
+        if (voice.listening) voice.stopVoiceMode();
+        else voice.startVoiceMode();
+        return;
+      }
       if (e.ctrlKey && !e.altKey && ["+", "=", "-", "0"].includes(e.key)) {
         e.preventDefault();
         setZoom((z) => e.key === "0" ? 100 : Math.min(160, Math.max(70, z + (e.key === "-" ? -10 : 10))));

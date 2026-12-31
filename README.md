@@ -88,6 +88,10 @@ On Hyprland, exact supported commands run locally before provider setup. Use `--
 
 See [native commands, safety boundaries and live measurements](docs/OMARCHY_BENCHMARK.md). Gemini uses turn-based HTTPS requests with streamed responses. It does not receive continuous video.
 
+## Voice Mode on Omarchy
+
+Choose **Voice Mode** on the desktop command bar and say **Hey Freefall**. The floating panel shows commands and results silently. Try “Open the video called demo”, “Make it vertical”, “Add subtitles”, “Go back” and “Try again”. Use “Play the game” for the built-in Orbit Tap reaction demo. [Follow the setup and recording script](docs/HANDS_FREE.md) for dependencies, supported commands and limitations.
+
 ## Local GPU photo cutouts
 
 On Linux with Vulkan, uv, curl and GNU coreutils, run `bash scripts/install-cutout.sh` once. This downloads [U²-Netp](https://github.com/xuebinqin/U-2-Net) weights from the rembg release, checks their hash and converts them to ncnn. The Python environment is private to Freefall. The converter uses no PyTorch runtime.

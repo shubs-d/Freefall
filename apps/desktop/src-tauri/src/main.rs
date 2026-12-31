@@ -5,6 +5,7 @@
 //! Bridges the React/TypeScript UI to `freefall_app`, `freefall_core`, and `freefall_voice`
 //! strictly over Tauri IPC (CSP disables all direct webview network connections).
 
+mod studio;
 use freefall_app::ProviderArg;
 use freefall_app::agent::StepTiming;
 use freefall_app::doctor::{DoctorReport, collect_report};
@@ -45,6 +46,8 @@ struct SharedDesktopState {
     progress: Mutex<TaskProgress>,
     events: Mutex<Vec<Activity>>,
     timings: Arc<Mutex<Vec<StepTiming>>>,
+    generation: std::sync::atomic::AtomicU64,
+    studio: Mutex<Option<studio::Session>>,
     voice_handle: Mutex<Option<LiveVoiceHandle>>,
     voice_stage: Mutex<String>,
     voice_partial: Mutex<String>,
@@ -62,6 +65,8 @@ impl Default for SharedDesktopState {
             progress: Mutex::new(TaskProgress::default()),
             events: Mutex::new(Vec::new()),
             timings: Arc::new(Mutex::new(Vec::new())),
+            generation: Default::default(),
+            studio: Mutex::new(None),
             voice_handle: Mutex::new(None),
             voice_stage: Mutex::new("idle".into()),
             voice_partial: Mutex::new(String::new()),
@@ -110,6 +115,7 @@ struct ProfileSummary {
 #[derive(Debug, Clone, Serialize)]
 struct RuntimeSnapshot {
     status: String,
+    voice_session: Option<(String, bool, String)>,
     voice_listening: bool,
     voice_stage: String,
     voice_partial: String,
@@ -749,7 +755,7 @@ fn launch_background_task(
         dry_run,
         guide,
         sandbox_xvfb: false,
-        tts: cfg.voice.tts_enabled,
+        tts: false,
         max_steps: cfg.budget.max_steps,
         preset: Some(preset),
         auto_approve_sensitive: false,
@@ -790,7 +796,19 @@ fn launch_background_task(
             push_desktop_event(&shared, line);
         }
         if let Ok(mut c) = shared.caption.lock() {
-            *c = "Ready".into();
+            *c = shared
+                .progress
+                .lock()
+                .ok()
+                .and_then(|task| match &task.outcome {
+                    Some(Outcome::Done(text) | Outcome::Failed(text)) => Some(text.clone()),
+                    Some(Outcome::Stopped(_)) => Some("Stopped".into()),
+                    None => None,
+                })
+                .unwrap_or_else(|| "Ready".into());
+        }
+        if let Ok(mut session) = shared.active_session.lock() {
+            *session = None;
         }
         if let Ok(mut r) = shared.running.lock() {
             *r = false;
@@ -857,6 +875,7 @@ fn resume_task(state: tauri::State<'_, Arc<SharedDesktopState>>) {
 
 #[tauri::command]
 fn stop_task(state: tauri::State<'_, Arc<SharedDesktopState>>) {
+    studio::send(&state, "stop");
     if let Ok(g) = state.active_gate.lock() {
         g.stop();
     }
@@ -940,6 +959,10 @@ fn get_runtime_snapshot(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Run
 
     RuntimeSnapshot {
         status: status.to_owned(),
+        voice_session: state.studio.lock().ok().and_then(|s| {
+            s.as_ref()
+                .map(|s| (s.label.clone(), s.awake, s.transcript.clone()))
+        }),
         voice_listening,
         voice_stage,
         voice_partial,
@@ -1025,17 +1048,19 @@ fn start_voice_inner(
     {
         return Err("Unsupported voice workflow mode".into());
     }
-    {
-        let slot = shared.voice_handle.lock().map_err(|e| e.to_string())?;
-        if slot.is_some() {
-            shared.voice_muted.store(false, Ordering::Relaxed);
-            return Ok(true);
-        }
+    // Serialize microphone startup so the voice button and hotkey cannot race.
+    let mut slot = shared.voice_handle.lock().map_err(|e| e.to_string())?;
+    if slot.is_some() {
+        return Err("Voice Mode is already listening".into());
     }
 
     let paths = AppPaths::detect().map_err(|e| e.to_string())?;
     let cfg = Config::load_or_default(&paths.config_file()).map_err(|e| e.to_string())?;
-    let stt = build_stt_engine(SttModeArg::Auto, &cfg).map_err(|e| e.to_string())?;
+    let stt: Arc<dyn freefall_voice::SttEngine> =
+        match freefall_voice::ResidentWhisper::discover_for_voice(true) {
+            Some(local) => Arc::new(local),
+            None => build_stt_engine(SttModeArg::Local, &cfg).map_err(|e| e.to_string())?,
+        };
     let engine = stt.name().to_owned();
     let voice_session = SessionId::new();
     let (handle, mut rx) = start_live_voice(
@@ -1049,9 +1074,47 @@ fn start_voice_inner(
     )
     .map_err(|e| e.to_string())?;
 
-    if let Ok(mut slot) = shared.voice_handle.lock() {
-        *slot = Some(handle);
-    }
+    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let prov = parse_provider(provider);
+    let preset = cfg.preset;
+    // The same wake listener handles local media and the existing agent. Explicit
+    // Guide and workflow scopes must never be bypassed by a local edit.
+    studio::start(
+        &shared,
+        &paths.data_dir,
+        engine.contains("cuda"),
+        guide || workflow.is_some(),
+        move |state, text| {
+            if handle_control(state, &text) {
+                return;
+            }
+            if state.running.lock().map(|r| *r).unwrap_or(true) {
+                if let Ok(session) = state.active_session.lock()
+                    && let Some(id) = *session
+                {
+                    state.bus.publish(id, EventKind::UserInterrupt { text });
+                }
+                return;
+            }
+            let prompt = match workflow.as_deref() {
+                Some(prefix) => format!("{prefix} {text}"),
+                None => text,
+            };
+            if let Err(error) = launch_background_task(
+                Arc::clone(state),
+                prompt,
+                prov,
+                model.clone(),
+                preset,
+                guide,
+                false,
+            ) {
+                push_desktop_event(state, format!("[failed] {error}"));
+            }
+        },
+    )?;
+    *slot = Some(handle);
+    drop(slot);
     shared.voice_muted.store(false, Ordering::Relaxed);
     if let Ok(mut st) = shared.voice_stage.lock() {
         *st = "listening".into();
@@ -1061,10 +1124,11 @@ fn start_voice_inner(
     }
     push_desktop_event(&shared, format!("[system] Voice Mode started · {engine}"));
 
-    let prov = parse_provider(provider);
-    let preset = cfg.preset;
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            if generation != shared.generation.load(Ordering::SeqCst) {
+                return;
+            }
             if shared.voice_muted.load(Ordering::Relaxed) {
                 continue;
             }
@@ -1098,36 +1162,10 @@ fn start_voice_inner(
             if trimmed.is_empty() {
                 continue;
             }
-            let already_running = shared.running.lock().map(|g| *g).unwrap_or(false);
-            if handle_control(&shared, &trimmed) {
-                push_desktop_event(&shared, format!("[voice] {trimmed}"));
-                continue;
-            }
-            if already_running {
-                if let Ok(s) = shared.active_session.lock()
-                    && let Some(sid) = *s
-                {
-                    shared.bus.publish(
-                        sid,
-                        EventKind::UserInterrupt {
-                            text: trimmed.clone(),
-                        },
-                    );
-                }
-            } else {
-                let _ = launch_background_task(
-                    Arc::clone(&shared),
-                    match workflow.as_deref() {
-                        Some(prefix) => format!("{prefix} {trimmed}"),
-                        None => trimmed,
-                    },
-                    prov,
-                    model.clone(),
-                    preset,
-                    guide,
-                    false,
-                );
-            }
+            studio::send(&shared, &trimmed);
+        }
+        if generation != shared.generation.load(Ordering::SeqCst) {
+            return;
         }
         if let Ok(mut st) = shared.voice_stage.lock() {
             *st = "idle".into();
@@ -1139,6 +1177,29 @@ fn start_voice_inner(
 
 fn stop_voice_inner(shared: &SharedDesktopState) -> Result<bool, String> {
     let mut slot = shared.voice_handle.lock().map_err(|e| e.to_string())?;
+    shared.generation.fetch_add(1, Ordering::SeqCst);
+    if shared
+        .studio
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+        .is_some()
+        && shared
+            .active_session
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_none()
+    {
+        if let Ok(mut r) = shared.running.lock() {
+            *r = false;
+        }
+        if let Ok(mut p) = shared.progress.lock() {
+            *p = TaskProgress::default();
+        }
+        if let Ok(mut c) = shared.caption.lock() {
+            *c = "Ready".into();
+        }
+    }
     if let Some(existing) = slot.take() {
         existing.stop();
         push_desktop_event(shared, "[system] Voice Mode stopped".into());
@@ -1155,17 +1216,43 @@ fn stop_voice_inner(shared: &SharedDesktopState) -> Result<bool, String> {
 
 #[tauri::command]
 async fn start_voice_mode(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<SharedDesktopState>>,
     provider: String,
     guide: bool,
     workflow: Option<String>,
     model: Option<String>,
 ) -> Result<bool, String> {
-    start_voice_inner(Arc::clone(&state), &provider, guide, workflow, model)
+    let result = start_voice_inner(Arc::clone(&state), &provider, guide, workflow, model)?;
+    if app.get_webview_window("voice-hud").is_none() {
+        let hud = tauri::WebviewWindowBuilder::new(
+            &app,
+            "voice-hud",
+            tauri::WebviewUrl::App("index.html#voice-hud".into()),
+        )
+        .title("Freefall Voice")
+        .inner_size(390., 116.)
+        .resizable(false)
+        .focused(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .build();
+        if let Err(e) = hud {
+            push_desktop_event(&state, format!("[system] HUD unavailable {e}"));
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
-fn stop_voice_mode(state: tauri::State<'_, Arc<SharedDesktopState>>) -> Result<bool, String> {
+fn stop_voice_mode(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<SharedDesktopState>>,
+) -> Result<bool, String> {
+    if let Some(hud) = app.get_webview_window("voice-hud") {
+        let _ = hud.destroy();
+    }
     stop_voice_inner(&state)
 }
 
@@ -1198,6 +1285,7 @@ fn clear_activity_log(state: tauri::State<'_, Arc<SharedDesktopState>>) {
 
 #[tauri::command]
 async fn toggle_voice_listener(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<SharedDesktopState>>,
     provider: String,
     guide: bool,
@@ -1208,9 +1296,9 @@ async fn toggle_voice_listener(
         .map(|g| g.is_some())
         .unwrap_or(false);
     if active {
-        stop_voice_inner(&state)
+        stop_voice_mode(app, state)
     } else {
-        start_voice_inner(Arc::clone(&state), &provider, guide, None, None)
+        start_voice_mode(app, state, provider, guide, None, None).await
     }
 }
 

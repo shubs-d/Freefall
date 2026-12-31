@@ -16,7 +16,6 @@ import { useSettings } from "./settings";
 export type SurfaceId = "command" | "overlay" | "safety" | "onboarding" | "control";
 export type ThemePref = "dark" | "light" | "system";
 export type Preset = "careful" | "balanced" | "fast";
-export type VoiceMode = "ptt" | "handsfree";
 export type VoiceStage = "idle" | "listening" | "hearing" | "processing" | "muted";
 export type AgentStatus = "idle" | "listening" | "thinking" | "acting" | "paused" | "done" | "stopped";
 export type SceneId = "files" | "photos";
@@ -185,7 +184,7 @@ export interface FreefallState {
   draft: string;
   preset: Preset;
   guideMode: boolean;
-  voiceMode: VoiceMode;
+  voiceSession?: RuntimeSnapshot["voice_session"];
   listening: boolean;
   voiceStage: VoiceStage;
   voicePartial: string;
@@ -217,7 +216,6 @@ export interface FreefallState {
   setDraft: (d: string) => void;
   setPreset: (p: Preset) => void;
   setGuideMode: (g: boolean) => void;
-  setVoiceMode: (m: VoiceMode) => void;
   setModel: (id: string) => void;
   setDevHud: (v: boolean) => void;
   setCursorSpeed: (v: number) => void;
@@ -438,7 +436,6 @@ export const useFreefall = create<FreefallState>((set, get) => {
     draft: "",
     preset: "balanced",
     guideMode: false,
-    voiceMode: "ptt",
     listening: false,
     voiceStage: "idle",
     voicePartial: "",
@@ -476,7 +473,6 @@ export const useFreefall = create<FreefallState>((set, get) => {
       }
     },
     setGuideMode: (guideMode) => set({ guideMode }),
-    setVoiceMode: (voiceMode) => set({ voiceMode }),
     setModel: (modelId) => {
       set({ modelId });
       if (getIpcMode() === "tauri") {
@@ -597,6 +593,7 @@ export const useFreefall = create<FreefallState>((set, get) => {
 
         set({
           status: mappedStatus,
+          voiceSession: snap.voice_session,
           listening: snap.voice_listening,
           voiceStage: snap.voice_stage ?? (snap.voice_listening ? "listening" : "idle"),
           voicePartial: snap.voice_partial ?? "",
@@ -736,13 +733,12 @@ export const useFreefall = create<FreefallState>((set, get) => {
       const token = ++voiceToken;
       set({
         listening: true,
-        voiceMode: "handsfree",
         voiceStage: "listening",
         voiceMuted: false,
         voicePartial: "",
         commandOpen: true
       });
-      log("system", "Voice Mode started (hands-free)");
+      log("system", "Voice Mode started");
       const words = VOICE_TRANSCRIPT.split(" ");
       setTimeout(() => {
         if (token !== voiceToken || get().voiceMuted) return;

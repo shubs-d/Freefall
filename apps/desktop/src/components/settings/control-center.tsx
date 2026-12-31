@@ -17,7 +17,6 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
-  Volume2,
   X
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -359,9 +358,7 @@ function ModelsPane() {
 
 /* ------------------------------ 2. Voice Pane ----------------------------- */
 function VoicePane() {
-  const { voice, setVoice } = useSettings();
-  const voiceMode = useFreefall((s) => s.voiceMode);
-  const setVoiceMode = useFreefall((s) => s.setVoiceMode);
+  const { voice } = useSettings();
   const doctor = useFreefall((s) => s.doctor);
   const listening = useFreefall((s) => s.listening);
   const voiceStage = useFreefall((s) => s.voiceStage);
@@ -373,7 +370,7 @@ function VoicePane() {
     <div className="space-y-5">
       <div>
         <h2 className="text-base font-semibold text-fg">Voice & Speech</h2>
-        <p className="mt-0.5 text-xs text-fg-muted">Local Whisper by default with live VAD, partial-transcript speculation, and optional TTS.</p>
+        <p className="mt-0.5 text-xs text-fg-muted">Say “Hey Freefall” in Voice Mode. The overlay shows live speech, progress and results silently.</p>
       </div>
 
       <Section title="Microphone & Local STT Status">
@@ -388,7 +385,7 @@ function VoicePane() {
               {detectedWhisper}
             </Badge>
           </Row>
-          <Row label="Live Voice State" hint="Start or stop hands-free listening from the Command Bar">
+          <Row label="Live Voice State" hint="Start or stop Voice Mode from the Command Bar">
             <Badge tone={listening ? "accent" : "neutral"}>
               <StatusDot tone={listening ? "accent" : "neutral"} pulse={listening} />
               {listening ? voiceStage : "idle"}
@@ -397,40 +394,13 @@ function VoicePane() {
         </div>
       </Section>
 
-      <Section title="Speech-to-Text & Trigger Mode">
-        <div className="divide-y divide-line">
-          <Row label="Trigger mode" hint="Push-to-talk holds a hotkey; hands-free listens via VAD">
-            <Segmented<"ptt" | "handsfree">
-              size="sm"
-              label="Voice trigger mode"
-              value={voiceMode}
-              onValueChange={setVoiceMode}
-              options={[
-                { value: "ptt", label: "Push-to-talk" },
-                { value: "handsfree", label: "Hands-free" }
-              ]}
-            />
-          </Row>
-          <Row label="STT Engine" hint="Local engines keep audio completely offline">
-            <Segmented<"whisper" | "moonshine" | "cloud">
-              size="sm"
-              label="STT engine"
-              value={voice.engine}
-              onValueChange={(engine) => setVoice({ engine })}
-              options={[
-                { value: "whisper", label: "Whisper (Local)" },
-                { value: "moonshine", label: "Moonshine" },
-                { value: "cloud", label: "Cloud STT" }
-              ]}
-            />
-          </Row>
-          <Row label="Voice narration (TTS)" hint="Speak short intent captions aloud with barge-in">
-            <div className="flex items-center gap-2">
-              <Volume2 className="h-3.5 w-3.5 text-fg-subtle" />
-              <Switch checked={voice.tts} onCheckedChange={(tts) => setVoice({ tts })} label="Enable TTS narration" />
-            </div>
-          </Row>
-        </div>
+      <Section title="Voice Mode">
+        <Row label="Wake phrase" hint="Returns to standby after 90 seconds of inactivity">
+          <Badge tone="accent">Hey Freefall</Badge>
+        </Row>
+        <Row label="Feedback" hint="Speech recognition stays local. General agent requests use your selected provider.">
+          <Badge tone="neutral">Screen overlay</Badge>
+        </Row>
       </Section>
     </div>
   );

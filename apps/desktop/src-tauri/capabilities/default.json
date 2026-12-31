@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default IPC capabilities for the Freefall desktop window.",
-  "windows": ["main"],
+  "windows": ["main", "voice-hud"],
   "permissions": ["core:default"]
 }

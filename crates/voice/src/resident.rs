@@ -13,10 +13,15 @@ pub struct ResidentWhisper {
     python: PathBuf,
     weights: PathBuf,
     cuda: bool,
+    handsfree: bool,
     worker: Mutex<Option<Child>>,
 }
 impl ResidentWhisper {
     pub fn discover() -> Option<Self> {
+        Self::discover_for_voice(false)
+    }
+
+    pub fn discover_for_voice(handsfree: bool) -> Option<Self> {
         let dir = freefall_core::AppPaths::detect().ok()?.data_dir;
         let native = dir.join("speech-cuda/native/_pywhispercpp.so").is_file();
         let cuda = std::env::var("FREEFALL_SPEECH_DEVICE").as_deref() != Ok("cpu")
@@ -31,6 +36,7 @@ impl ResidentWhisper {
             python,
             weights,
             cuda,
+            handsfree,
             worker: Mutex::new(None),
         };
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -45,6 +51,11 @@ impl ResidentWhisper {
             .args(["-I", "-u", "-c", include_str!("worker.py")])
             .arg(&self.weights)
             .arg(if self.cuda { "cuda" } else { "cpu" })
+            .arg(if self.handsfree {
+                "handsfree"
+            } else {
+                "general"
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

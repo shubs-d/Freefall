@@ -38,6 +38,7 @@ export interface StepTiming {
 
 export interface RuntimeSnapshot {
   status: "idle" | "running" | "paused" | "stopped";
+  voice_session?: [string, boolean, string] | null;
   voice_listening: boolean;
   voice_stage?: "idle" | "listening" | "hearing" | "processing" | "muted";
   voice_partial?: string;

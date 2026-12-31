@@ -33,6 +33,7 @@ const VOICE_STAGE_LABEL: Record<VoiceStage, string> = {
 export function CommandBar({ onClose }: { onClose: () => void }) {
   const draft = useFreefall((s) => s.draft);
   const setDraft = useFreefall((s) => s.setDraft);
+  const voiceSession = useFreefall((s) => s.voiceSession);
   const listening = useFreefall((s) => s.listening);
   const voiceStage = useFreefall((s) => s.voiceStage);
   const voicePartial = useFreefall((s) => s.voicePartial);
@@ -41,8 +42,6 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
   const setPreset = useFreefall((s) => s.setPreset);
   const guideMode = useFreefall((s) => s.guideMode);
   const setGuideMode = useFreefall((s) => s.setGuideMode);
-  const voiceMode = useFreefall((s) => s.voiceMode);
-  const setVoiceMode = useFreefall((s) => s.setVoiceMode);
   const startVoiceMode = useFreefall((s) => s.startVoiceMode);
   const stopVoiceMode = useFreefall((s) => s.stopVoiceMode);
   const toggleVoiceMute = useFreefall((s) => s.toggleVoiceMute);
@@ -143,13 +142,13 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
         <Tooltip
           content={
             listening
-              ? "Stop continuous hands-free Voice Mode (Esc)"
-              : "Start continuous hands-free Voice Mode"
+              ? "Stop Voice Mode (Esc)"
+              : "Start Voice Mode · Say “Hey Freefall”"
           }
         >
           <button
             type="button"
-            onClick={listening ? stopVoiceMode : startVoiceMode}
+            onClick={listening ? stopVoiceMode : () => startVoiceMode()}
             aria-pressed={listening}
             aria-label={listening ? "Stop Voice Mode" : "Start Voice Mode"}
             className={cn(
@@ -235,11 +234,11 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
             <ImagePlus className="h-4 w-4" />{choosing ? "Choosing…" : "Select photo"}
           </button>
           <span className="text-xs text-fg-muted">
-            {draft.startsWith('Remove the background from "/') ? "Press Run to save a transparent PNG beside the original." : "Remove a background locally, or say “Remove the background from sunset in Pictures”."}
+            {draft.startsWith('Remove the background from "/') ? "Press Run to save a transparent PNG beside the original." : "Choose an image or start Voice Mode and say “Hey Freefall”."}
           </span>
         </div>
       )}
-      {/* Compact metadata strip */}
+      {voiceSession ? <div className="border-t border-line px-4 py-2 text-xs text-fg-muted">{voiceSession[1] ? "Listening · See the overlay for progress" : "Say “Hey Freefall” to begin"}</div> : (<>
       <div className="flex flex-wrap items-center gap-1.5 border-t border-line bg-fg/[0.02] px-2.5 py-1.5">
         <ModelMenu />
         <span className="h-4 w-px shrink-0 bg-line" aria-hidden />
@@ -269,21 +268,12 @@ export function CommandBar({ onClose }: { onClose: () => void }) {
           </button>
         </Tooltip>
         <div className="ml-auto flex shrink-0 items-center gap-2 pr-0.5">
-          <Tooltip content={voiceMode === "ptt" ? "Push-to-talk (click to switch)" : "Hands-free VAD (click to switch)"}>
-            <button
-              type="button"
-              onClick={() => setVoiceMode(voiceMode === "ptt" ? "handsfree" : "ptt")}
-              className="ff-focus rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-fg-subtle hover:bg-fg/[0.05] hover:text-fg"
-              aria-label={`Voice mode: ${voiceMode === "ptt" ? "push-to-talk" : "hands-free"}. Click to switch.`}
-            >
-              {voiceMode === "ptt" ? "PTT" : "Hands-free"}
-            </button>
-          </Tooltip>
           <span className="flex items-center gap-1 text-2xs text-fg-subtle">
             <Kbd>Esc</Kbd>
           </span>
         </div>
       </div>
+      </>)}
     </motion.div>
   );
 }
